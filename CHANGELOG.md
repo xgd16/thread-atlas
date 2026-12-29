@@ -1,3 +1,7 @@
+## 0.1.3
+
+- Adapt the layout for narrow panels: header controls stack cleanly, the workflow picker and search field use the full available width, and the page no longer overflows horizontally.
+
 ## 0.1.2
 
 - Expand literal `for` loops over lists, tuples, `enumerate(...)`, and mapping `.items()` into individual `add_node` / `add_edge` calls, so `for name, fn in [("seed", seed), ...]: graph.add_node(name, fn)` produces one node per entry.

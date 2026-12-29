@@ -90,7 +90,7 @@ openidea-plugin link
 在 OpenIDEA 的 **设置 › 插件** 齿轮菜单中选择 **从磁盘安装插件…**，选择本目录即可。也可以先打包：
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.2.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.3.oiplugin
 ```
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
@@ -103,7 +103,7 @@ openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.2.oiplugin
 
 1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
 2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
-3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.2`）；
+3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.3`）；
 4. 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥为插件包签名（写入 `SIGNATURE.json`）；
 5. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
 
@@ -349,7 +349,7 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.1.2.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.1.3.oiplugin
    ```
 
 3. **自动发布**：发布 `v<version>` 的 GitHub Release 后，`.github/workflows/release.yml` 会自动构建、使用 `OPENIDEA_SIGNING_KEY` 签名，并上传 `xgd16.thread-atlas-<version>.oiplugin` 与 `SHA256SUMS`。
@@ -359,8 +359,8 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.1.2"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.2/xgd16.thread-atlas-0.1.2.oiplugin"
+   version = "0.1.3"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.3/xgd16.thread-atlas-0.1.3.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 
