@@ -94,6 +94,19 @@ openidea-plugin pack . --out dist/graphloom.thread-atlas-0.1.0.oiplugin
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
 
+也可以直接下载 GitHub Releases 中的 `.oiplugin` 附件安装。
+
+### 自动发布
+
+仓库包含 [`.github/workflows/release.yml`](.github/workflows/release.yml)。在 GitHub 上发布 Release（Publish release）时，它会自动：
+
+1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
+2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
+3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.0`）；
+4. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
+
+也可以在 Actions 页手动运行 **Release** 工作流并填写已存在的 tag，为旧版本补打包。自动构建产出的是未签名安装包；发布到社区市场前仍需用发布者密钥签名。
+
 ## 使用
 
 ### 打开探索器

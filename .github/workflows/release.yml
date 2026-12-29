@@ -1,0 +1,91 @@
+name: Release
+
+# 在 GitHub 上发布 Release（Publish release）时自动构建并打包插件：
+#   - 运行 Rust / JS 检查，编译 dist/plugin.wasm 并校验插件包
+#   - 生成 .oiplugin 安装包与 SHA256SUMS，并上传到对应 Release
+# 也可以在 Actions 页手动 Run workflow，为已存在的 tag 补打包。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要补打包的已存在 tag（如 v0.1.0）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  OPENIDEA_PLUGIN_VERSION: 0.1.63
+
+jobs:
+  package:
+    name: 构建并打包插件
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install openidea-plugin
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL \
+            "https://github.com/l0ng-ai/openidea/releases/download/v${OPENIDEA_PLUGIN_VERSION}/openidea-plugin-linux-x86_64.gz" \
+            -o /tmp/openidea-plugin.gz
+          gzip -dc /tmp/openidea-plugin.gz > "$HOME/.local/bin/openidea-plugin"
+          chmod +x "$HOME/.local/bin/openidea-plugin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/openidea-plugin" --version
+
+      - name: Run tests
+        run: |
+          cargo test
+          node --check web/i18n.js
+          node --check web/app.js
+
+      - name: Build and validate plugin
+        run: |
+          openidea-plugin build
+          openidea-plugin check
+
+      - name: Pack plugin
+        run: |
+          VERSION="${RELEASE_TAG#v}"
+          PLUGIN_ID="$(python3 -c 'import tomllib; print(tomllib.load(open("plugin.toml", "rb"))["id"])')"
+          PLUGIN_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("plugin.toml", "rb"))["version"])')"
+          if [ "$VERSION" != "$PLUGIN_VERSION" ]; then
+            echo "release tag $RELEASE_TAG does not match plugin.toml version $PLUGIN_VERSION" >&2
+            exit 1
+          fi
+          PACKAGE="${PLUGIN_ID}-${PLUGIN_VERSION}.oiplugin"
+          mkdir -p dist
+          openidea-plugin pack . --out "dist/$PACKAGE"
+          openidea-plugin check "dist/$PACKAGE"
+          cd dist
+          sha256sum "$PACKAGE" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          files: |
+            dist/*.oiplugin
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true

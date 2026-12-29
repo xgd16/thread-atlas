@@ -94,6 +94,19 @@ openidea-plugin pack . --out dist/graphloom.thread-atlas-0.1.0.oiplugin
 
 Build artifacts under `dist/` (`plugin.wasm`, `.oiplugin` packages) are not committed and are ignored by `.gitignore`.
 
+You can also download the `.oiplugin` asset attached to a GitHub Release and install it directly.
+
+### Automated releases
+
+The repository ships [`.github/workflows/release.yml`](.github/workflows/release.yml). When a GitHub Release is published, the workflow automatically:
+
+1. checks out the release tag and installs the Rust toolchain plus `openidea-plugin 0.1.63`;
+2. runs `cargo test`, `node --check`, `openidea-plugin build`, and `openidea-plugin check`;
+3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.0`);
+4. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
+
+You can also run the **Release** workflow manually from the Actions tab with an existing tag to rebuild its assets. Workflow builds produce an unsigned package; publishing to the community marketplace still requires signing with your publisher key.
+
 ## Usage
 
 ### Open the explorer
