@@ -6,5 +6,7 @@
   "LangGraph Map": "LangGraph 图谱",
   "Inspect the current file's LangGraph workflow map": "查看当前文件的 LangGraph 工作流图谱",
   "Reads the active Python document, including unsaved edits, to build the live graph map and jump back to node definitions.": "读取当前 Python 文档（包括尚未保存的修改），生成实时图谱并跳回节点定义。",
-  "Searches the open project for imported node and router functions so multi-file LangGraph workflows can be resolved.": "在已打开的项目中查找导入的节点与路由函数，以解析多文件 LangGraph 工作流。"
+  "Searches the open project for imported node and router functions so multi-file LangGraph workflows can be resolved.": "在已打开的项目中查找导入的节点与路由函数，以解析多文件 LangGraph 工作流。",
+  "Thread Atlas light theme: a LangGraph workflow drawn as an interactive route map": "Thread Atlas 浅色主题：绘制为可交互线路图的 LangGraph 工作流",
+  "Thread Atlas dark theme: state lens and route rehearsal in the workflow map": "Thread Atlas 深色主题：工作流图谱中的状态透镜与路线演练"
 }

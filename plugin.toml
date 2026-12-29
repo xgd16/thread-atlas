@@ -1,10 +1,10 @@
-id = "graphloom.thread-atlas"
+id = "xgd16.thread-atlas"
 name = "Thread Atlas"
 version = "0.1.0"
 description = "Explore LangGraph workflows as an interactive route map, with state lenses, static flow rehearsal, and code navigation."
 description-file = "DESCRIPTION.md"
 authors = ["xgd16 (https://github.com/xgd16)"]
-homepage = "https://github.com/xgd16"
+homepage = "https://github.com/xgd16/thread-atlas"
 license = "MIT"
 change-notes = "0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export."
 change-notes-file = "CHANGELOG.md"
@@ -63,3 +63,11 @@ title = "Thread Atlas"
 icon = "icons/atlas.svg"
 location = "right"
 web = "web/index.html"
+
+[[screenshots]]
+path = "media/preview-light.png"
+alt = "Thread Atlas light theme: a LangGraph workflow drawn as an interactive route map"
+
+[[screenshots]]
+path = "media/preview-dark.png"
+alt = "Thread Atlas dark theme: state lens and route rehearsal in the workflow map"

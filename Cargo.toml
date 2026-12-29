@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Thread Atlas — a LangGraph workflow explorer for OpenIDEA"
 authors = ["xgd16"]
-repository = "https://github.com/xgd16"
+repository = "https://github.com/xgd16/thread-atlas"
 license = "MIT"
 publish = false
 

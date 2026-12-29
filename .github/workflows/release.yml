@@ -1,7 +1,8 @@
 name: Release
 
-# 在 GitHub 上发布 Release（Publish release）时自动构建并打包插件：
+# 在 GitHub 上发布 Release（Publish release）时自动构建、签名并打包插件：
 #   - 运行 Rust / JS 检查，编译 dist/plugin.wasm 并校验插件包
+#   - 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥签名
 #   - 生成 .oiplugin 安装包与 SHA256SUMS，并上传到对应 Release
 # 也可以在 Actions 页手动 Run workflow，为已存在的 tag 补打包。
 on:
@@ -64,7 +65,9 @@ jobs:
           openidea-plugin build
           openidea-plugin check
 
-      - name: Pack plugin
+      - name: Pack and sign plugin
+        env:
+          OPENIDEA_SIGNING_KEY: ${{ secrets.OPENIDEA_SIGNING_KEY }}
         run: |
           VERSION="${RELEASE_TAG#v}"
           PLUGIN_ID="$(python3 -c 'import tomllib; print(tomllib.load(open("plugin.toml", "rb"))["id"])')"
@@ -73,10 +76,19 @@ jobs:
             echo "release tag $RELEASE_TAG does not match plugin.toml version $PLUGIN_VERSION" >&2
             exit 1
           fi
+          if [ -z "$OPENIDEA_SIGNING_KEY" ]; then
+            echo "missing OPENIDEA_SIGNING_KEY repository secret" >&2
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/openidea-signing.key"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          (umask 077 && printf '%s' "$OPENIDEA_SIGNING_KEY" > "$KEY_FILE")
+          PUBLISHER="${PLUGIN_ID%%.*}"
           PACKAGE="${PLUGIN_ID}-${PLUGIN_VERSION}.oiplugin"
           mkdir -p dist
-          openidea-plugin pack . --out "dist/$PACKAGE"
+          openidea-plugin pack . --key "$KEY_FILE" --publisher "$PUBLISHER" --out "dist/$PACKAGE"
           openidea-plugin check "dist/$PACKAGE"
+          unzip -l "dist/$PACKAGE" | grep -q "SIGNATURE.json"
           cd dist
           sha256sum "$PACKAGE" > SHA256SUMS
           cat SHA256SUMS

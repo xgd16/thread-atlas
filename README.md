@@ -89,7 +89,7 @@ openidea-plugin link
 在 OpenIDEA 的 **设置 › 插件** 齿轮菜单中选择 **从磁盘安装插件…**，选择本目录即可。也可以先打包：
 
 ```sh
-openidea-plugin pack . --out dist/graphloom.thread-atlas-0.1.0.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.0.oiplugin
 ```
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
@@ -103,9 +103,10 @@ openidea-plugin pack . --out dist/graphloom.thread-atlas-0.1.0.oiplugin
 1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
 2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
 3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.0`）；
-4. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
+4. 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥为插件包签名（写入 `SIGNATURE.json`）；
+5. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
 
-也可以在 Actions 页手动运行 **Release** 工作流并填写已存在的 tag，为旧版本补打包。自动构建产出的是未签名安装包；发布到社区市场前仍需用发布者密钥签名。
+也可以在 Actions 页手动运行 **Release** 工作流并填写已存在的 tag，为旧版本补打包。
 
 ## 使用
 
@@ -325,24 +326,32 @@ cargo run --example dump_analysis -- samples/support_studio.py
 cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_file
 ```
 
-## 发布前准备
+## 发布到 OpenIDEA 市场
 
-当前清单使用占位发布者前缀：
+插件以发布者 `xgd16` 发布，清单中的插件 id 为 `xgd16.thread-atlas`。发布流程遵循 OpenIDEA 的[打包与签名](https://openidea.sh/zh/plugins/publishing/packaging)与[发布到市场](https://openidea.sh/zh/plugins/publishing/marketplace)文档：
 
-```toml
-id = "graphloom.thread-atlas"
-```
+1. **发布者密钥**：密钥文件 `xgd16.key` 由 `openidea-plugin keygen` 生成，只保存在本地和 GitHub 仓库的 `OPENIDEA_SIGNING_KEY` Secret 中，绝不提交到仓库。公钥记录在社区登记仓库的 `publishers/xgd16.toml` 中。
+2. **构建与签名**：
 
-开发者字段和主页已经指向 [`xgd16`](https://github.com/xgd16)。发布到社区市场前，请把清单中的发布者前缀 `graphloom` 改为你在市场上注册的发布者 ID，并同步修改包名；示例中的 `alice` 也要替换为实际发布者 ID：
+   ```sh
+   openidea-plugin build
+   openidea-plugin pack . --key xgd16.key --publisher xgd16
+   shasum -a 256 xgd16.thread-atlas-0.1.0.oiplugin
+   ```
 
-```sh
-openidea-plugin keygen alice.key
-openidea-plugin build
-openidea-plugin pack . --key alice.key --publisher alice
-shasum -a 256 alice.thread-atlas-0.1.0.oiplugin
-```
+3. **自动发布**：发布 `v<version>` 的 GitHub Release 后，`.github/workflows/release.yml` 会自动构建、使用 `OPENIDEA_SIGNING_KEY` 签名，并上传 `xgd16.thread-atlas-<version>.oiplugin` 与 `SHA256SUMS`。
+4. **上架登记**：向 [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) 提交 Pull Request，包含 `publishers/xgd16.toml`（首次）和 `plugins/xgd16.thread-atlas.toml`：
 
-然后把签名包上传到 GitHub Release，并向 [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) 提交发布者和版本条目。签名密钥不要放进仓库。
+   ```toml
+   repository = "https://github.com/xgd16/thread-atlas"
+
+   [[versions]]
+   version = "0.1.0"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.0/xgd16.thread-atlas-0.1.0.oiplugin"
+   sha256 = "<sha-256 of the package file>"
+   ```
+
+   发布新版本时在 `[[versions]]` 中追加新版本并重新提交 PR。
 
 ## 后续路线
 

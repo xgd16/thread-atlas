@@ -89,7 +89,7 @@ After each change, run `openidea-plugin build` and reload the plugin from disk.
 In OpenIDEA, open **Settings › Plugins**, use the gear menu, choose **Install Plugin from Disk…**, and select this directory. You can also pack it first:
 
 ```sh
-openidea-plugin pack . --out dist/graphloom.thread-atlas-0.1.0.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.0.oiplugin
 ```
 
 Build artifacts under `dist/` (`plugin.wasm`, `.oiplugin` packages) are not committed and are ignored by `.gitignore`.
@@ -103,9 +103,10 @@ The repository ships [`.github/workflows/release.yml`](.github/workflows/release
 1. checks out the release tag and installs the Rust toolchain plus `openidea-plugin 0.1.63`;
 2. runs `cargo test`, `node --check`, `openidea-plugin build`, and `openidea-plugin check`;
 3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.0`);
-4. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
+4. signs the package with the publisher key stored in the repository's `OPENIDEA_SIGNING_KEY` secret (recorded in `SIGNATURE.json`);
+5. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
 
-You can also run the **Release** workflow manually from the Actions tab with an existing tag to rebuild its assets. Workflow builds produce an unsigned package; publishing to the community marketplace still requires signing with your publisher key.
+You can also run the **Release** workflow manually from the Actions tab with an existing tag to rebuild its assets.
 
 ## Usage
 
@@ -325,24 +326,32 @@ cargo run --example dump_analysis -- samples/support_studio.py
 cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_file
 ```
 
-## Publishing
+## Publishing to the marketplace
 
-The manifest currently uses a placeholder publisher prefix:
+The plugin is published under the publisher id `xgd16` with the plugin id `xgd16.thread-atlas`, following the OpenIDEA [packaging and signing](https://openidea.sh/en/plugins/publishing/packaging) and [marketplace publishing](https://openidea.sh/en/plugins/publishing/marketplace) guides:
 
-```toml
-id = "graphloom.thread-atlas"
-```
+1. **Publisher key**: `xgd16.key` is generated once with `openidea-plugin keygen` and kept locally and in the repository's `OPENIDEA_SIGNING_KEY` Actions secret — never committed. The public key is listed in the community registry's `publishers/xgd16.toml`.
+2. **Build and sign**:
 
-The developer and homepage fields already point to [xgd16](https://github.com/xgd16). Before publishing to the community marketplace, replace `graphloom` with your registered marketplace publisher ID and update the package name accordingly:
+   ```sh
+   openidea-plugin build
+   openidea-plugin pack . --key xgd16.key --publisher xgd16
+   shasum -a 256 xgd16.thread-atlas-0.1.0.oiplugin
+   ```
 
-```sh
-openidea-plugin keygen publisher.key
-openidea-plugin build
-openidea-plugin pack . --key publisher.key --publisher publisher-id
-shasum -a 256 publisher-id.thread-atlas-0.1.0.oiplugin
-```
+3. **Automated release**: publishing a GitHub Release for a `v<version>` tag triggers `.github/workflows/release.yml`, which builds, signs with `OPENIDEA_SIGNING_KEY`, and uploads `xgd16.thread-atlas-<version>.oiplugin` plus `SHA256SUMS`.
+4. **Marketplace listing**: open a pull request to [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins) adding `publishers/xgd16.toml` (first time) and `plugins/xgd16.thread-atlas.toml`:
 
-Upload the signed package to a GitHub Release and submit the publisher and version entry to [`l0ng-ai/openidea-plugins`](https://github.com/l0ng-ai/openidea-plugins). Never commit the signing key.
+   ```toml
+   repository = "https://github.com/xgd16/thread-atlas"
+
+   [[versions]]
+   version = "0.1.0"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.0/xgd16.thread-atlas-0.1.0.oiplugin"
+   sha256 = "<sha-256 of the package file>"
+   ```
+
+   Add a new `[[versions]]` table and open another pull request for each release.
 
 ## Roadmap
 
