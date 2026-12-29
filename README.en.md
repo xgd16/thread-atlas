@@ -89,7 +89,7 @@ After each change, run `openidea-plugin build` and reload the plugin from disk.
 In OpenIDEA, open **Settings › Plugins**, use the gear menu, choose **Install Plugin from Disk…**, and select this directory. You can also pack it first:
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.0.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.1.oiplugin
 ```
 
 Build artifacts under `dist/` (`plugin.wasm`, `.oiplugin` packages) are not committed and are ignored by `.gitignore`.
@@ -102,7 +102,7 @@ The repository ships [`.github/workflows/release.yml`](.github/workflows/release
 
 1. checks out the release tag and installs the Rust toolchain plus `openidea-plugin 0.1.63`;
 2. runs `cargo test`, `node --check`, `openidea-plugin build`, and `openidea-plugin check`;
-3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.0`);
+3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.1`);
 4. signs the package with the publisher key stored in the repository's `OPENIDEA_SIGNING_KEY` secret (recorded in `SIGNATURE.json`);
 5. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
 
@@ -336,7 +336,7 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.1.0.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.1.1.oiplugin
    ```
 
 3. **Automated release**: publishing a GitHub Release for a `v<version>` tag triggers `.github/workflows/release.yml`, which builds, signs with `OPENIDEA_SIGNING_KEY`, and uploads `xgd16.thread-atlas-<version>.oiplugin` plus `SHA256SUMS`.
@@ -346,8 +346,8 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.1.0"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.0/xgd16.thread-atlas-0.1.0.oiplugin"
+   version = "0.1.1"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.1/xgd16.thread-atlas-0.1.1.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 

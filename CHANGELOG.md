@@ -1,3 +1,7 @@
+## 0.1.1
+
+- Escape source filenames in the diagnostics panel so a crafted file name is rendered as literal text instead of markup.
+
 ## 0.1.0
 
 - English and Simplified Chinese support across the manifest, documentation, tool-window UI, diagnostics, and node notes, with host-language detection and an in-window language switch.

@@ -1685,7 +1685,7 @@
       <span class="diagnostic-dot"></span>
       <span class="diagnostic-copy">
         <strong>${escapeHtml(item.message)}</strong>
-        <code>${escapeHtml(item.code)}${item.source ? ` · ${basename(item.source.path)}:${item.source.line + 1}` : ""}</code>
+        <code>${escapeHtml(item.code)}${item.source ? ` · ${escapeHtml(basename(item.source.path))}:${item.source.line + 1}` : ""}</code>
       </span>`;
   }
 

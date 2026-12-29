@@ -1,6 +1,6 @@
 {
   "Explore LangGraph workflows as an interactive route map, with state lenses, static flow rehearsal, and code navigation.": "将 LangGraph 工作流解析为可交互的流程线路图，支持状态透镜、静态路线演练与代码导航。",
-  "0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export.": "0.1.0 — 首次发布：实时发现 LangGraph 工作流、路线图、状态 Schema 透镜、分支演练、结构检查与 SVG/JSON 导出。",
+  "0.1.1 — escape source filenames in the diagnostics panel. 0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export.": "0.1.1 — 修复诊断面板对源文件名的转义。0.1.0 — 首次发布：实时发现 LangGraph 工作流、路线图、状态 Schema 透镜、分支演练、结构检查与 SVG/JSON 导出。",
   "Open LangGraph Workflow Map with Thread Atlas": "用 Thread Atlas 查看 LangGraph 工作流图谱",
   "Refresh Current LangGraph Workflow with Thread Atlas": "用 Thread Atlas 刷新当前 LangGraph 工作流",
   "LangGraph Map": "LangGraph 图谱",
