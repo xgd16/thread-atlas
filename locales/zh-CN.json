@@ -1,12 +1,16 @@
 {
-  "Explore LangGraph workflows as an interactive route map, with state lenses, static flow rehearsal, and code navigation.": "将 LangGraph 工作流解析为可交互的流程线路图，支持状态透镜、静态路线演练与代码导航。",
-  "0.1.3 — adapt the layout for narrow panels: stacked header controls, full-width workflow picker and search, no horizontal overflow. 0.1.2 — expand literal for-loops into individual graph nodes and edges. 0.1.1 — escape source filenames in the diagnostics panel. 0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export.": "0.1.3 — 适配窄面板布局：顶栏控件分行排列，工作流选择与搜索框占满宽度，消除横向溢出。0.1.2 — 支持将字面量 for 循环展开为独立的图谱节点与边。0.1.1 — 修复诊断面板对源文件名的转义。0.1.0 — 首次发布：实时发现 LangGraph 工作流、路线图、状态 Schema 透镜、分支演练、结构检查与 SVG/JSON 导出。",
+  "Explore project LangGraph workflows with pinned maps, subgraphs, path checks, snapshot comparison, and local trace overlays.": "探索项目级 LangGraph 工作流，支持固定图谱、子图、路径检查、快照比较和本地运行轨迹叠加。",
+  "0.2.0 — project workflow catalog, pinned workflows, expandable subgraphs, builder/factory expansion, path exploration, path-aware checks, snapshot comparison, and local trace overlay. 0.1.3 — narrow-panel layout improvements.": "0.2.0 — 新增项目工作流目录、固定工作流、可展开子图、构建函数展开、路径探索、路径检查、快照比较和本地轨迹叠加。0.1.3 — 窄面板布局改进。",
   "Open LangGraph Workflow Map with Thread Atlas": "用 Thread Atlas 查看 LangGraph 工作流图谱",
   "Refresh Current LangGraph Workflow with Thread Atlas": "用 Thread Atlas 刷新当前 LangGraph 工作流",
+  "Browse Project LangGraph Workflows with Thread Atlas": "用 Thread Atlas 浏览项目中的 LangGraph 工作流",
+  "Pin or Follow LangGraph Workflow with Thread Atlas": "用 Thread Atlas 固定或跟随 LangGraph 工作流",
+  "Compare LangGraph Workflow Snapshot with Thread Atlas": "用 Thread Atlas 比较 LangGraph 工作流快照",
+  "Import Local LangGraph Trace with Thread Atlas": "用 Thread Atlas 导入本地 LangGraph 运行轨迹",
   "LangGraph Map": "LangGraph 图谱",
   "Inspect the current file's LangGraph workflow map": "查看当前文件的 LangGraph 工作流图谱",
   "Reads the active Python document, including unsaved edits, to build the live graph map and jump back to node definitions.": "读取当前 Python 文档（包括尚未保存的修改），生成实时图谱并跳回节点定义。",
-  "Searches the open project for imported node and router functions so multi-file LangGraph workflows can be resolved.": "在已打开的项目中查找导入的节点与路由函数，以解析多文件 LangGraph 工作流。",
+  "Resolves imported nodes and builders, reads a pinned workflow file, and builds the on-demand project workflow catalog.": "解析导入的节点与构建函数、读取固定工作流文件，并按需生成项目工作流目录。",
   "Thread Atlas light theme: a LangGraph workflow drawn as an interactive route map": "Thread Atlas 浅色主题：绘制为可交互线路图的 LangGraph 工作流",
   "Thread Atlas dark theme: state lens and route rehearsal in the workflow map": "Thread Atlas 深色主题：工作流图谱中的状态透镜与路线演练"
 }

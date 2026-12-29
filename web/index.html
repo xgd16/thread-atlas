@@ -34,6 +34,29 @@
         <div class="summary-stats" id="summaryStats" aria-live="polite"></div>
 
         <div class="top-actions">
+          <button
+            class="button secondary context-action"
+            id="pinButton"
+            type="button"
+            aria-pressed="false"
+            title="Pin this workflow while you inspect its source"
+            data-i18n-title="pin.pinTitle"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3h6l-1 5 3 2v2H5v-2l3-2-1-5ZM10 12v5"/></svg>
+            <span id="pinButtonLabel" data-i18n="pin.pin">Pin</span>
+          </button>
+          <button
+            class="button secondary context-action"
+            id="catalogButton"
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            title="Browse LangGraph workflows in this project"
+            data-i18n-title="catalog.openTitle"
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h5l2 2h7v9H3V5ZM3 9h14"/></svg>
+            <span data-i18n="catalog.open">Workflows</span>
+          </button>
           <div class="language-switch" id="languageSwitch" role="group" aria-label="Interface language" data-i18n-aria-label="app.language">
             <button type="button" data-locale="en" aria-pressed="false">EN</button>
             <button type="button" data-locale="zh-CN" aria-pressed="false">中文</button>
@@ -136,7 +159,52 @@
           >
             Fit
           </button>
+          <button
+            class="button ghost review-tool"
+            id="compareButton"
+            type="button"
+            title="Capture a snapshot, then inspect changes after editing"
+            data-i18n-title="review.compareTitle"
+            data-i18n="review.compare"
+          >
+            Compare
+          </button>
+          <button
+            class="button ghost review-tool"
+            id="traceButton"
+            type="button"
+            title="Import a local JSON execution trace"
+            data-i18n-title="review.traceTitle"
+            data-i18n="review.trace"
+          >
+            Trace
+          </button>
         </div>
+      </section>
+
+      <section
+        class="catalog-panel"
+        id="catalogPanel"
+        role="dialog"
+        aria-labelledby="catalogTitle"
+        hidden
+      >
+        <header class="floating-panel-head">
+          <div>
+            <p class="panel-kicker" data-i18n="catalog.kicker">Project index</p>
+            <h2 id="catalogTitle" data-i18n="catalog.title">Workflow catalog</h2>
+          </div>
+          <div class="floating-panel-actions">
+            <button type="button" class="button ghost compact" id="catalogRefreshButton" data-i18n="catalog.refresh">Refresh</button>
+            <button type="button" class="icon-button" id="catalogCloseButton" aria-label="Close workflow catalog" data-i18n-aria-label="catalog.close">×</button>
+          </div>
+        </header>
+        <label class="catalog-search">
+          <span class="sr-only" data-i18n="catalog.searchLabel">Search workflows</span>
+          <input id="catalogSearchInput" type="search" autocomplete="off" placeholder="Filter by file, graph, state, or type" data-i18n-placeholder="catalog.searchPlaceholder" />
+        </label>
+        <p class="catalog-status" id="catalogStatus" aria-live="polite"></p>
+        <div class="catalog-results" id="catalogResults"></div>
       </section>
 
       <main class="workspace">
@@ -164,6 +232,9 @@
                 </marker>
                 <marker id="arrowLens" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                   <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-lens" />
+                </marker>
+                <marker id="arrowTrace" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.6" markerHeight="7.6" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-trace" />
                 </marker>
               </defs>
               <rect id="gridRect" width="100%" height="100%" fill="url(#dotGrid)" />
@@ -285,14 +356,21 @@ graph.add_edge("researcher", END)</code></pre>
               <span data-i18n="tabs.health">Checks</span>
               <span class="tab-count" id="healthCount">0</span>
             </button>
+            <button id="tabReview" type="button" role="tab" aria-selected="false" aria-controls="reviewPanel">
+              <span data-i18n="tabs.review">Review</span>
+              <span class="tab-count" id="reviewCount">0</span>
+            </button>
           </div>
           <div class="tab-panel" id="focusPanel" role="tabpanel" aria-labelledby="tabFocus"></div>
           <div class="tab-panel" id="statePanel" role="tabpanel" aria-labelledby="tabState" hidden></div>
           <div class="tab-panel" id="healthPanel" role="tabpanel" aria-labelledby="tabHealth" hidden></div>
+          <div class="tab-panel" id="reviewPanel" role="tabpanel" aria-labelledby="tabReview" hidden></div>
         </aside>
       </main>
     </div>
 
+    <input id="analysisFileInput" type="file" accept=".json,application/json" hidden />
+    <input id="traceFileInput" type="file" accept=".json,.jsonl,application/json" hidden />
     <script src="./i18n.js"></script>
     <script src="./app.js"></script>
   </body>

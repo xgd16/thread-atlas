@@ -10,6 +10,7 @@
     router: "kind.router",
     tool: "kind.tool",
     agent: "kind.agent",
+    subgraph: "kind.subgraph",
     dynamic: "kind.dynamic",
     missing: "kind.missing",
   };
@@ -19,6 +20,7 @@
     router: "filters.router",
     tool: "filters.tool",
     agent: "filters.agent",
+    subgraph: "filters.subgraph",
     "entry-exit": "filters.entryExit",
   };
   const KIND_COLORS = {
@@ -27,6 +29,7 @@
     router: "var(--ta-amber)",
     tool: "var(--ta-cyan)",
     agent: "var(--ta-indigo)",
+    subgraph: "var(--ta-cyan)",
     "entry-exit": "var(--ta-rose)",
   };
 
@@ -35,6 +38,15 @@
     documentLabel: $("documentLabel"),
     graphSelect: $("graphSelect"),
     summaryStats: $("summaryStats"),
+    pinButton: $("pinButton"),
+    pinButtonLabel: $("pinButtonLabel"),
+    catalogButton: $("catalogButton"),
+    catalogPanel: $("catalogPanel"),
+    catalogCloseButton: $("catalogCloseButton"),
+    catalogRefreshButton: $("catalogRefreshButton"),
+    catalogSearchInput: $("catalogSearchInput"),
+    catalogStatus: $("catalogStatus"),
+    catalogResults: $("catalogResults"),
     refreshButton: $("refreshButton"),
     exportButton: $("exportButton"),
     exportMenu: $("exportMenu"),
@@ -45,6 +57,8 @@
     layoutButton: $("layoutButton"),
     focusButton: $("focusButton"),
     fitButton: $("fitButton"),
+    compareButton: $("compareButton"),
+    traceButton: $("traceButton"),
     stage: $("stage"),
     graphSvg: $("graphSvg"),
     viewport: $("viewport"),
@@ -75,10 +89,15 @@
     tabHealth: $("tabHealth"),
     stateCount: $("stateCount"),
     healthCount: $("healthCount"),
+    tabReview: $("tabReview"),
+    reviewCount: $("reviewCount"),
     focusPanel: $("focusPanel"),
     statePanel: $("statePanel"),
     healthPanel: $("healthPanel"),
+    reviewPanel: $("reviewPanel"),
     languageSwitch: $("languageSwitch"),
+    analysisFileInput: $("analysisFileInput"),
+    traceFileInput: $("traceFileInput"),
   };
 
   const state = {
@@ -116,6 +135,31 @@
     drag: null,
     pan: null,
     toastTimer: null,
+    pinned: false,
+    pinnedPath: null,
+    pinnedWorkflowId: null,
+    pinnedVariable: null,
+    preferredWorkflowId: null,
+    preferredWorkflowVariable: null,
+    graphStack: [],
+    catalogOpen: false,
+    catalog: null,
+    catalogRequestId: null,
+    catalogQuery: "",
+    recentWorkflows: [],
+    baseline: null,
+    comparison: null,
+    trace: null,
+    traceFileName: "",
+    pathExplorer: {
+      start: "",
+      end: "",
+      routes: [],
+      cycles: [],
+      index: 0,
+      nodes: new Set(),
+      edges: new Set(),
+    },
   };
 
   function escapeHtml(value) {
@@ -223,6 +267,193 @@
       seen.add(key);
       return true;
     });
+  }
+
+  function shortestRoute(graph, start, end) {
+    if (!start || !end) return null;
+    if (start === end) return { nodes: [start], edges: [] };
+    const queue = [[start]];
+    const visited = new Set([start]);
+    while (queue.length) {
+      const path = queue.shift();
+      const current = path[path.length - 1];
+      for (const edge of outgoingEdges(graph, current)) {
+        if (visited.has(edge.to)) continue;
+        const next = [...path, edge.to];
+        if (edge.to === end) return routeFromNodes(graph, next);
+        visited.add(edge.to);
+        queue.push(next);
+      }
+    }
+    return null;
+  }
+
+  function routeFromNodes(graph, nodes) {
+    const edges = [];
+    for (let index = 0; index < nodes.length - 1; index += 1) {
+      const edge = graph.edges.find(
+        (candidate) => candidate.from === nodes[index] && candidate.to === nodes[index + 1],
+      );
+      if (edge) edges.push(edge.id);
+    }
+    return { nodes, edges };
+  }
+
+  function enumerateSimpleRoutes(graph, start, end, limit = 24) {
+    if (!start || !end) return [];
+    const routes = [];
+    const visiting = new Set();
+    const path = [];
+    let visits = 0;
+    const visit = (node) => {
+      if (routes.length >= limit || visits >= 12000) return;
+      visits += 1;
+      visiting.add(node);
+      path.push(node);
+      if (node === end) {
+        routes.push(routeFromNodes(graph, [...path]));
+      } else {
+        for (const edge of outgoingEdges(graph, node)) {
+          if (!visiting.has(edge.to)) visit(edge.to);
+          if (routes.length >= limit) break;
+        }
+      }
+      path.pop();
+      visiting.delete(node);
+    };
+    visit(start);
+    return routes.sort((left, right) => left.nodes.length - right.nodes.length);
+  }
+
+  function findCycleRoutes(graph) {
+    const cycles = [];
+    const seen = new Set();
+    for (const edge of graph.edges.filter((candidate) => state.backEdges.has(candidate.id))) {
+      const stem = shortestRoute(graph, edge.to, edge.from);
+      if (!stem) continue;
+      const nodes = [...stem.nodes];
+      const edges = [...stem.edges, edge.id];
+      const signature = [...new Set(nodes)].sort().join("|");
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      cycles.push({ nodes, edges });
+    }
+    return cycles;
+  }
+
+  function pathLabel(route, graph) {
+    return route.nodes
+      .map((id) => {
+        const node = graph.nodes.find((candidate) => candidate.id === id);
+        return displayNodeLabel(node, id);
+      })
+      .join(" → ");
+  }
+
+  function cloneAnalysis(analysis) {
+    if (typeof structuredClone === "function") return structuredClone(analysis);
+    return JSON.parse(JSON.stringify(analysis));
+  }
+
+  function graphComparableData(graph) {
+    const nodes = new Map(
+      (graph.nodes || [])
+        .filter((node) => !["entry", "exit"].includes(node.kind))
+        .map((node) => [node.id, node]),
+    );
+    const edges = new Map();
+    for (const edge of graph.edges || []) {
+      const key = `${edge.from}|${edge.to}|${edge.kind}|${edge.label || ""}`;
+      edges.set(key, edge);
+    }
+    const stateFields = new Map(
+      (graph.stateFields || []).map((field) => [field.name, field]),
+    );
+    return { nodes, edges, stateFields };
+  }
+
+  function nodeComparisonLabel(node) {
+    return [
+      node.callable || "",
+      node.kind || "",
+      `reads:${(node.reads || []).join(",")}`,
+      `writes:${(node.writes || []).join(",")}`,
+      node.subgraph?.variable || "",
+    ].join("|");
+  }
+
+  function fieldComparisonLabel(field) {
+    return [
+      field.typeName || "",
+      field.baseType || "",
+      field.default ?? "",
+      field.reducer || "",
+    ].join("|");
+  }
+
+  function compareAnalyses(beforeAnalysis, afterAnalysis, afterGraph) {
+    const beforeGraphs = beforeAnalysis?.graphs || [];
+    const beforeGraph =
+      beforeGraphs.find((graph) => graph.workflowId === afterGraph.workflowId) ||
+      beforeGraphs.find((graph) => graph.variable === afterGraph.variable);
+    if (!beforeGraph) {
+      return {
+        status: "workflow-added",
+        addedNodes: [],
+        removedNodes: [],
+        changedNodes: [],
+        addedEdges: [],
+        removedEdges: [],
+        addedFields: [],
+        removedFields: [],
+        changedFields: [],
+      };
+    }
+    const before = graphComparableData(beforeGraph);
+    const after = graphComparableData(afterGraph);
+    const addedNodes = [...after.nodes.keys()].filter((id) => !before.nodes.has(id));
+    const removedNodes = [...before.nodes.keys()].filter((id) => !after.nodes.has(id));
+    const changedNodes = [...after.nodes.keys()].filter(
+      (id) =>
+        before.nodes.has(id) &&
+        nodeComparisonLabel(before.nodes.get(id)) !==
+          nodeComparisonLabel(after.nodes.get(id)),
+    );
+    const addedEdges = [...after.edges.keys()].filter((key) => !before.edges.has(key));
+    const removedEdges = [...before.edges.keys()].filter((key) => !after.edges.has(key));
+    const addedFields = [...after.stateFields.keys()].filter(
+      (name) => !before.stateFields.has(name),
+    );
+    const removedFields = [...before.stateFields.keys()].filter(
+      (name) => !after.stateFields.has(name),
+    );
+    const changedFields = [...after.stateFields.keys()].filter(
+      (name) =>
+        before.stateFields.has(name) &&
+        fieldComparisonLabel(before.stateFields.get(name)) !==
+          fieldComparisonLabel(after.stateFields.get(name)),
+    );
+    const changed =
+      addedNodes.length +
+      removedNodes.length +
+      changedNodes.length +
+      addedEdges.length +
+      removedEdges.length +
+      addedFields.length +
+      removedFields.length +
+      changedFields.length;
+    return {
+      status: changed ? "changed" : "unchanged",
+      addedNodes,
+      removedNodes,
+      changedNodes,
+      addedEdges,
+      removedEdges,
+      addedFields,
+      removedFields,
+      changedFields,
+      changed,
+    };
   }
 
   function graphStructureSignature(graph) {
@@ -440,6 +671,7 @@
       renderInspector();
       renderRehearsal();
       renderHealthSummary();
+      if (state.catalogOpen) renderCatalog();
     } else if (state.error) {
       showAnalysisError(state.error.code, state.error.message);
     } else {
@@ -481,6 +713,11 @@
       }
     }
     const payload = { op: "analyze", requestId };
+    if (options.path) {
+      payload.path = options.path;
+    } else if (state.pinned && state.pinnedPath) {
+      payload.path = state.pinnedPath;
+    }
     if (state.localePreference === "manual") payload.locale = state.locale;
     postToHost(payload);
   }
@@ -494,6 +731,28 @@
     }
     if (message.op === "refresh") {
       requestAnalyze("refresh");
+      return;
+    }
+    if (message.op === "command") {
+      if (message.name === "browse") openCatalog();
+      if (message.name === "compare") compareOrSnapshot();
+      if (message.name === "trace") {
+        setActiveTab("review", false);
+        refs.traceFileInput.click();
+      }
+      if (message.name === "pin") togglePinned();
+      return;
+    }
+    if (message.op === "catalog") {
+      if (
+        message.requestId &&
+        state.catalogRequestId &&
+        message.requestId !== state.catalogRequestId
+      ) {
+        return;
+      }
+      state.catalogRequestId = null;
+      acceptCatalog(message.catalog, message.error);
       return;
     }
     if (message.op !== "analysis") return;
@@ -510,6 +769,13 @@
       }
     }
     if (!message.analysis) {
+      if (state.pinned && state.analysis) {
+        showToast(
+          message.error || t("error.pinnedRefreshFailed"),
+          "error",
+        );
+        return;
+      }
       showAnalysisError(
         message.errorCode || "analysis_error",
         message.error || t("error.analysisFallback"),
@@ -519,15 +785,26 @@
     acceptAnalysis(message.analysis);
   }
 
+  function acceptCatalog(catalog, error = "") {
+    if (!catalog) {
+      refs.catalogStatus.textContent = error || t("catalog.loadFailed");
+      refs.catalogResults.innerHTML = "";
+      return;
+    }
+    state.catalog = catalog;
+    renderCatalog();
+  }
+
   function acceptAnalysis(analysis) {
     state.error = null;
     const nextKey = `${analysis.document?.path || ""}#${analysis.document?.version ?? ""}#${analysis.graphs?.length ?? 0}#${analysis.diagnostics?.length ?? 0}#${state.locale}`;
-    if (nextKey === state.analysisKey && state.analysis) {
+    if (nextKey === state.analysisKey && state.analysis && !state.preferredWorkflowId) {
       state.analysis = analysis;
       return;
     }
     const hadAnalysis = Boolean(state.analysis);
     const previousGraphId = state.graphId;
+    const previousDocumentPath = state.analysis?.document?.path;
     const previousSignature = state.graphStructureSignature;
     const previousSelection = state.selectedNodeId;
     const previousLens = state.lensField;
@@ -546,23 +823,68 @@
       renderHealthSummary();
       return;
     }
+    const preferred =
+      state.preferredWorkflowId ||
+      (state.pinned ? state.pinnedWorkflowId : null);
+    const preferredVariable =
+      state.preferredWorkflowVariable ||
+      (state.pinned ? state.pinnedVariable : null);
+    state.preferredWorkflowId = null;
+    state.preferredWorkflowVariable = null;
     state.graphId =
-      graphs.find((graph) => graph.id === previousGraphId)?.id || graphs[0].id;
+      graphs.find((graph) => graph.workflowId === preferred)?.id ||
+      graphs.find((graph) => graph.variable === preferredVariable)?.id ||
+      graphs.find((graph) => graph.id === previousGraphId)?.id ||
+      graphs[0].id;
     const selectedGraph = graphs.find((graph) => graph.id === state.graphId);
+    const workflowChanged =
+      previousDocumentPath !== analysis.document?.path ||
+      state.graphId !== previousGraphId;
     state.selectedNodeId =
       selectedGraph?.nodes.some((node) => node.id === previousSelection) ? previousSelection : null;
     state.lensField =
       selectedGraph?.stateFields.some((field) => field.name === previousLens) ? previousLens : null;
     state.searchMatches = [];
     state.backEdges = new Set();
+    if (workflowChanged) {
+      state.graphStack = [];
+      state.pathExplorer = {
+        start: "",
+        end: "",
+        routes: [],
+        cycles: [],
+        index: 0,
+        nodes: new Set(),
+        edges: new Set(),
+      };
+      if (state.trace?.workflowId && state.trace.workflowId !== selectedGraph?.workflowId) {
+        state.trace = null;
+        state.traceFileName = "";
+      }
+    }
+    state.comparison = state.baseline
+      ? compareAnalyses(state.baseline.analysis, analysis, selectedGraph)
+      : null;
     const structureChanged =
       state.graphId !== previousGraphId ||
       graphStructureSignature(selectedGraph) !== previousSignature;
+    if (structureChanged) {
+      state.pathExplorer = {
+        start: "",
+        end: "",
+        routes: [],
+        cycles: [],
+        index: 0,
+        nodes: new Set(),
+        edges: new Set(),
+      };
+    }
     attachGraph({
       resetLayout: false,
       animate: structureChanged,
       fit: !hadAnalysis || structureChanged,
     });
+    renderReviewPanel();
   }
 
   function showAnalysisError(code, message) {
@@ -690,9 +1012,10 @@
     refs.graphSelect.innerHTML = analysis.graphs
       .map(
         (item) =>
-          `<option value="${escapeHtml(item.id)}" ${item.id === graph.id ? "selected" : ""}>${escapeHtml(item.variable)} · ${escapeHtml(item.kind)}</option>`,
+          `<option value="${escapeHtml(item.id)}" ${item.id === graph.id ? "selected" : ""}>${escapeHtml(item.variable)} · ${escapeHtml(item.kind)}${item.parentGraphId ? ` · ${escapeHtml(t("header.subgraphOption"))}` : ""}</option>`,
       )
       .join("");
+    renderPinState();
 
     const realNodes = graph.nodes.filter((node) => !["entry", "exit"].includes(node.kind));
     const conditional = graph.edges.filter((edge) => edge.kind === "conditional").length;
@@ -713,6 +1036,178 @@
       .join("");
   }
 
+  function renderPinState() {
+    const graph = currentGraph();
+    refs.pinButton.disabled = !graph;
+    refs.pinButton.setAttribute("aria-pressed", String(state.pinned));
+    refs.pinButton.classList.toggle("active", state.pinned);
+    refs.pinButtonLabel.textContent = state.pinned
+      ? t("pin.unpin")
+      : t("pin.pin");
+    refs.pinButton.title = state.pinned
+      ? t("pin.pinnedTitle", {
+          file: basename(state.pinnedPath || ""),
+          graph: graph?.variable || "",
+        })
+      : t("pin.pinTitle");
+  }
+
+  function togglePinned() {
+    const graph = currentGraph();
+    if (!state.pinned) {
+      if (!graph || !state.analysis?.document?.path) return;
+      state.pinned = true;
+      state.pinnedPath = state.analysis.document.path;
+      state.pinnedWorkflowId = graph.workflowId || null;
+      state.pinnedVariable = graph.variable;
+      renderPinState();
+      showToast(t("pin.pinnedToast", { graph: graph.variable }));
+      return;
+    }
+    state.pinned = false;
+    state.pinnedPath = null;
+    state.pinnedWorkflowId = null;
+    state.pinnedVariable = null;
+    renderPinState();
+    showToast(t("pin.followToast"));
+    requestAnalyze("unpin", { silent: true, skipIfPending: false });
+  }
+
+  function openCatalog() {
+    if (state.catalogOpen) return;
+    state.catalogOpen = true;
+    refs.catalogPanel.hidden = false;
+    refs.catalogButton.setAttribute("aria-expanded", "true");
+    refs.catalogSearchInput.value = state.catalogQuery;
+    renderCatalog();
+    requestCatalog();
+    refs.catalogSearchInput.focus();
+  }
+
+  function closeCatalog() {
+    state.catalogOpen = false;
+    refs.catalogPanel.hidden = true;
+    refs.catalogButton.setAttribute("aria-expanded", "false");
+  }
+
+  function requestCatalog() {
+    if (!window.openidea?.postMessage) {
+      refs.catalogStatus.textContent = t("catalog.hostUnavailable");
+      return;
+    }
+    const requestId = `catalog-${Date.now()}-${++state.requestCounter}`;
+    state.catalogRequestId = requestId;
+    refs.catalogStatus.textContent = t("catalog.loading");
+    refs.catalogResults.innerHTML = "";
+    const payload = { op: "catalog", requestId };
+    if (state.localePreference === "manual") payload.locale = state.locale;
+    postToHost(payload);
+  }
+
+  function renderCatalog() {
+    if (!state.catalogOpen) return;
+    const catalog = state.catalog;
+    if (!catalog) {
+      if (!state.catalogRequestId) {
+        refs.catalogStatus.textContent = t("catalog.emptyHint");
+      }
+      return;
+    }
+    const query = state.catalogQuery.trim().toLowerCase();
+    const visible = catalog.workflows.filter((item) =>
+      [
+        item.fileName,
+        item.path,
+        item.variable,
+        item.title,
+        item.kind,
+        item.state,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
+    );
+    const recentRank = new Map(
+      state.recentWorkflows.map((item, index) => [item.workflowId, index]),
+    );
+    visible.sort((left, right) => {
+      const leftRank = recentRank.get(left.workflowId);
+      const rightRank = recentRank.get(right.workflowId);
+      if (leftRank !== undefined || rightRank !== undefined) {
+        return (leftRank ?? Number.MAX_SAFE_INTEGER) - (rightRank ?? Number.MAX_SAFE_INTEGER);
+      }
+      return 0;
+    });
+    state.catalogRendered = visible;
+    const statusParts = [
+      t("catalog.count", { count: visible.length }),
+      t("catalog.scanned", { count: catalog.scannedFiles }),
+    ];
+    if (catalog.truncated) statusParts.push(t("catalog.truncated"));
+    refs.catalogStatus.textContent = statusParts.join(" · ");
+    refs.catalogResults.innerHTML = visible.length
+      ? `<ul class="catalog-list">${visible
+          .map((item, index) => {
+            const active =
+              state.pinned &&
+              state.pinnedPath === item.path &&
+              state.pinnedWorkflowId === item.workflowId;
+            const recent = recentRank.has(item.workflowId);
+            return `
+              <li>
+                <button type="button" class="catalog-item ${active ? "active" : ""} ${recent ? "recent" : ""}" data-workflow-index="${index}">
+                  <span class="catalog-item-main">
+                    <strong>${escapeHtml(item.variable)}</strong>
+                    <small>${recent ? `${escapeHtml(t("catalog.recent"))} · ` : ""}${escapeHtml(item.fileName)}:${item.line + 1}</small>
+                  </span>
+                  <span class="catalog-item-meta">
+                    <span>${escapeHtml(item.kind)}${item.state ? ` · ${escapeHtml(item.state)}` : ""}</span>
+                    <span>${escapeHtml(t("catalog.nodes", { count: item.nodeCount }))}</span>
+                    ${
+                      item.warningCount
+                        ? `<span class="catalog-warning">${escapeHtml(t("catalog.warnings", { count: item.warningCount }))}</span>`
+                        : ""
+                    }
+                  </span>
+                </button>
+              </li>`;
+          })
+          .join("")}</ul>`
+      : `<p class="catalog-empty">${escapeHtml(t("catalog.noResults"))}</p>`;
+  }
+
+  function openCatalogWorkflow(index) {
+    const item = state.catalogRendered?.[index];
+    if (!item) return;
+    state.pinned = true;
+    state.pinnedPath = item.path;
+    state.pinnedWorkflowId = item.workflowId;
+    state.pinnedVariable = item.variable;
+    state.preferredWorkflowId = item.workflowId;
+    state.preferredWorkflowVariable = item.variable;
+    state.graphStack = [];
+    state.recentWorkflows = [
+      item,
+      ...state.recentWorkflows.filter((entry) => entry.workflowId !== item.workflowId),
+    ].slice(0, 8);
+    try {
+      window.localStorage.setItem(
+        "threadAtlas.recentWorkflows",
+        JSON.stringify(state.recentWorkflows),
+      );
+    } catch {
+      // Recent history is optional; the catalog still works without storage.
+    }
+    closeCatalog();
+    renderPinState();
+    requestAnalyze("catalog", {
+      path: item.path,
+      silent: false,
+      skipIfPending: false,
+    });
+  }
+
   function renderKindFilters() {
     const graph = currentGraph();
     if (!graph) return;
@@ -723,6 +1218,7 @@
       { id: "router", label: filterLabel("router") },
       { id: "tool", label: filterLabel("tool") },
       { id: "agent", label: filterLabel("agent") },
+      { id: "subgraph", label: filterLabel("subgraph") },
       { id: "entry-exit", label: filterLabel("entry-exit") },
     ].filter((filter) => {
       if (filter.id === "all") return true;
@@ -747,6 +1243,7 @@
     router: ["M3 8h3c4 0 3-4 7-4", "M6 8c4 0 3 4 7 4", "m10.5 2 2.5 2-2.5 2", "m10.5 10 2.5 2-2.5 2"],
     tool: ["M4 12l5-5", "M8.5 4.5a3 3 0 0 0 4 4L8 13H4v-4z"],
     agent: ["M8 2v2", "M8 12v2", "M4.2 4.2l1.4 1.4", "M10.4 10.4l1.4 1.4", "M2 8h2", "M12 8h2", "M4.2 11.8l1.4-1.4", "M10.4 5.6l1.4-1.4"],
+    subgraph: ["M2 3h5v4H2z", "M9 9h5v4H9z", "M7 5h2v4H9"],
     entry: ["M5 3l7 5-7 5z"],
     exit: ["M5 4h6v8H5z"],
     dynamic: ["M5 6a3 3 0 0 1 6 0c0 2-3 2-3 4", "M8 12.2v.6"],
@@ -767,6 +1264,9 @@
     if (node.kind === "dynamic") return [t("pill.runtimeTarget")];
     if (node.kind === "missing") return [t("pill.notDeclared")];
     const pills = [];
+    if (node.kind === "subgraph") {
+      pills.push(t("pill.subgraph", { name: node.subgraph?.variable || "" }));
+    }
     if (node.kind === "router") {
       const targets = new Set(
         outgoingEdges(graph, node.id)
@@ -1262,6 +1762,9 @@
         "rehearsal-current",
         "lens-read",
         "lens-write",
+        "path-node",
+        "trace-visited",
+        "trace-error",
       );
       if (id === selected) element.classList.add("selected");
       if (query && matchedIds.has(id)) element.classList.add("match");
@@ -1273,12 +1776,15 @@
       if (state.rehearsal.active && id === state.rehearsal.current) {
         element.classList.add("rehearsal-current");
       }
+      if (state.pathExplorer.nodes.has(id)) element.classList.add("path-node");
+      if (state.trace?.nodes?.has(id)) element.classList.add("trace-visited");
+      if (state.trace?.errorNodes?.has(id)) element.classList.add("trace-error");
       if (!visibility.get(id)) element.classList.add("dimmed");
     }
 
     const visitedEdges = new Set(state.rehearsal.active ? state.rehearsal.edgeHistory : []);
     for (const element of refs.edgesLayer.querySelectorAll(".edge-group")) {
-      element.classList.remove("dimmed", "visited", "lens", "related");
+      element.classList.remove("dimmed", "visited", "lens", "related", "path-edge", "trace-edge");
       const from = element.dataset.from;
       const to = element.dataset.to;
       let visible =
@@ -1303,6 +1809,12 @@
       if (visitedEdges.has(element.dataset.id)) {
         element.classList.add("visited");
         visible = true;
+      }
+      if (state.pathExplorer.edges.has(element.dataset.id)) {
+        element.classList.add("path-edge");
+      }
+      if (state.trace?.edges?.has(element.dataset.id)) {
+        element.classList.add("trace-edge");
       }
       if (!visible) element.classList.add("dimmed");
     }
@@ -1329,6 +1841,12 @@
       );
     } else if (state.kindFilter !== "all") {
       noteParts.push(t("stage.filterNote", { filter: filterLabel(state.kindFilter) }));
+    }
+    if (state.pathExplorer.routes.length) {
+      noteParts.push(t("stage.pathNote", { count: state.pathExplorer.routes.length }));
+    }
+    if (state.trace) {
+      noteParts.push(t("stage.traceNote", { count: state.trace.matchedSteps }));
     }
     if (noteParts.length) {
       refs.stageNote.textContent = noteParts.join(" · ");
@@ -1360,6 +1878,79 @@
     state.lensField = null;
     applyVisibilityClasses();
     renderInspector();
+  }
+
+  function openSubgraph(graphId) {
+    const target = state.analysis?.graphs?.find((graph) => graph.id === graphId);
+    if (!target || target.id === state.graphId) return;
+    state.graphStack.push(state.graphId);
+    state.graphId = target.id;
+    state.selectedNodeId = null;
+    state.lensField = null;
+    state.pathExplorer = {
+      start: "",
+      end: "",
+      routes: [],
+      cycles: [],
+      index: 0,
+      nodes: new Set(),
+      edges: new Set(),
+    };
+    syncGraphContext();
+    attachGraph({ resetLayout: true, animate: true, fit: true });
+  }
+
+  function returnToParentGraph() {
+    const graphId = state.graphStack.pop();
+    if (!graphId) return;
+    if (!state.analysis?.graphs?.some((graph) => graph.id === graphId)) return;
+    state.graphId = graphId;
+    state.selectedNodeId = null;
+    state.lensField = null;
+    state.pathExplorer = {
+      start: "",
+      end: "",
+      routes: [],
+      cycles: [],
+      index: 0,
+      nodes: new Set(),
+      edges: new Set(),
+    };
+    syncGraphContext();
+    attachGraph({ resetLayout: false, animate: true, fit: true });
+  }
+
+  function syncGraphContext() {
+    const graph = currentGraph();
+    if (!graph) return;
+    state.comparison = state.baseline
+      ? compareAnalyses(state.baseline.analysis, state.analysis, graph)
+      : null;
+    if (state.trace?.workflowId && state.trace.workflowId !== graph.workflowId) {
+      state.trace = null;
+      state.traceFileName = "";
+    }
+    renderReviewPanel();
+  }
+
+  function showPathRoute(route) {
+    state.pathExplorer.nodes = new Set(route?.nodes || []);
+    state.pathExplorer.edges = new Set(route?.edges || []);
+    applyVisibilityClasses();
+    renderFocusPanel();
+  }
+
+  function findExplorerPaths() {
+    const graph = currentGraph();
+    if (!graph) return;
+    const start = state.pathExplorer.start;
+    const end = state.pathExplorer.end;
+    const routes = enumerateSimpleRoutes(graph, start, end);
+    state.pathExplorer.searched = true;
+    state.pathExplorer.routes = routes;
+    state.pathExplorer.cycles = findCycleRoutes(graph);
+    state.pathExplorer.index = 0;
+    showPathRoute(routes[0] || null);
   }
 
   function setLens(field) {
@@ -1413,6 +2004,7 @@
       focus: [refs.tabFocus, refs.focusPanel],
       state: [refs.tabState, refs.statePanel],
       health: [refs.tabHealth, refs.healthPanel],
+      review: [refs.tabReview, refs.reviewPanel],
     };
     for (const [name, [button, panel]] of Object.entries(mapping)) {
       const active = name === tab;
@@ -1440,6 +2032,70 @@
           <small>${escapeHtml(edgeLabel)}</small>
         </button>
       </li>`;
+  }
+
+  function pathExplorerMarkup(graph) {
+    const nodes = graph.nodes || [];
+    const entry =
+      nodes.find((node) => node.kind === "entry")?.id ||
+      graph.entryPoint ||
+      nodes[0]?.id ||
+      "";
+    const exit = nodes.find((node) => node.kind === "exit")?.id || nodes.at(-1)?.id || "";
+    if (!nodes.some((node) => node.id === state.pathExplorer.start)) {
+      state.pathExplorer.start = entry;
+    }
+    if (!nodes.some((node) => node.id === state.pathExplorer.end)) {
+      state.pathExplorer.end = exit;
+    }
+    const options = (selected) =>
+      nodes
+        .map(
+          (node) =>
+            `<option value="${escapeHtml(node.id)}" ${node.id === selected ? "selected" : ""}>${escapeHtml(displayNodeLabel(node, node.id))}</option>`,
+        )
+        .join("");
+    const routes = state.pathExplorer.routes || [];
+    const routeMarkup = routes.length
+      ? routes
+          .map(
+            (route, index) => `
+              <button type="button" class="path-route ${index === state.pathExplorer.index ? "active" : ""}" data-path-route="${index}">
+                <span>${index === 0 ? escapeHtml(t("paths.shortest")) : escapeHtml(t("paths.route", { number: index + 1 }))}</span>
+                <small>${escapeHtml(pathLabel(route, graph))}</small>
+              </button>`,
+          )
+          .join("")
+      : `<p class="path-empty">${escapeHtml(t(state.pathExplorer.searched ? "paths.empty" : "paths.hint"))}</p>`;
+    const cycles = findCycleRoutes(graph);
+    const cycleMarkup = cycles.length
+      ? cycles
+          .slice(0, 6)
+          .map(
+            (route, index) => `
+              <button type="button" class="path-route cycle" data-cycle-route="${index}">
+                <span>${escapeHtml(t("paths.cycle"))}</span>
+                <small>${escapeHtml(pathLabel(route, graph))}</small>
+              </button>`,
+          )
+          .join("")
+      : "";
+    state.pathExplorer.cycles = cycles;
+    return `
+      <section class="inspector-section path-explorer">
+        <h3 class="section-label">${escapeHtml(t("paths.title"))}</h3>
+        <div class="path-selectors">
+          <label><span>${escapeHtml(t("paths.from"))}</span><select data-path-start>${options(state.pathExplorer.start)}</select></label>
+          <label><span>${escapeHtml(t("paths.to"))}</span><select data-path-end>${options(state.pathExplorer.end)}</select></label>
+        </div>
+        <button type="button" class="button secondary compact" data-find-paths>${escapeHtml(t("paths.find"))}</button>
+        <div class="path-results">${routeMarkup}</div>
+        ${
+          cycleMarkup
+            ? `<h4 class="path-subtitle">${escapeHtml(t("paths.cyclesTitle"))}</h4><div class="path-results">${cycleMarkup}</div>`
+            : ""
+        }
+      </section>`;
   }
 
   function renderFocusPanel() {
@@ -1472,7 +2128,18 @@
             <dt>${escapeHtml(t("focus.routerNodes"))}</dt><dd>${branching}</dd>
             <dt>${escapeHtml(t("focus.loops"))}</dt><dd>${state.backEdges.size}</dd>
           </dl>
+          ${
+            graph.builder
+              ? `<p class="build-origin">${escapeHtml(t("focus.builder", { name: graph.builder }))}</p>`
+              : ""
+          }
+          ${
+            state.graphStack.length
+              ? `<button type="button" class="button secondary compact" data-back-graph>${escapeHtml(t("focus.backToParent"))}</button>`
+              : ""
+          }
         </section>
+        ${pathExplorerMarkup(graph)}
         <section class="inspector-section">
           <h3 class="section-label">${escapeHtml(t("focus.howToRead"))}</h3>
           <ul class="note-list">
@@ -1510,6 +2177,11 @@
         ${node.callable ? `<div class="callable-block">${escapeHtml(node.callable)}</div>` : ""}
         ${node.doc ? `<p class="focus-doc">${escapeHtml(node.doc)}</p>` : ""}
         ${
+          node.subgraph
+            ? `<button type="button" class="button secondary reveal-button" data-open-subgraph="${escapeHtml(node.subgraph.graphId)}">${escapeHtml(t("focus.expandSubgraph", { name: node.subgraph.variable }))}</button>`
+            : ""
+        }
+        ${
           source
             ? `<button type="button" class="button secondary reveal-button" data-reveal-path="${escapeHtml(source.path)}" data-reveal-line="${source.line}" data-reveal-column="${source.column}">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4H4v12h12v-3M10 4h6v6M16 4l-8 8"/></svg>
@@ -1523,6 +2195,7 @@
         <dl class="info-grid">
           <dt>${escapeHtml(t("node.nodeId"))}</dt><dd>${escapeHtml(node.id)}</dd>
           <dt>${escapeHtml(t("node.source"))}</dt><dd>${escapeHtml(source ? `${sourceName}:${source.line + 1}:${source.column + 1}` : t("focus.sourceUnavailable"))}</dd>
+          <dt>${escapeHtml(t("node.resolution"))}</dt><dd>${escapeHtml(t(`resolution.${node.resolution || "unresolved"}`))}</dd>
           <dt>${escapeHtml(t("node.reads"))}</dt><dd>${reads.length ? escapeHtml(reads.join(", ")) : escapeHtml(t("focus.noReads"))}</dd>
           <dt>${escapeHtml(t("node.writes"))}</dt><dd>${writes.length ? escapeHtml(writes.join(", ")) : escapeHtml(t("focus.noWrites"))}</dd>
         </dl>
@@ -1648,6 +2321,16 @@
     const errors = diagnostics.filter((item) => item.severity === "error").length;
     const warnings = diagnostics.filter((item) => item.severity === "warning").length;
     const notes = diagnostics.filter((item) => item.severity === "info").length;
+    const coverage = graph.coverage || {};
+    const siteMap = new Map();
+    for (const source of [
+      graph.source,
+      ...(graph.nodes || []).map((node) => node.source),
+      ...(graph.edges || []).map((edge) => edge.source),
+    ].filter(Boolean)) {
+      siteMap.set(`${source.path}:${source.line}:${source.column}`, source);
+    }
+    const sites = [...siteMap.values()].slice(0, 12);
     const items = diagnostics
       .map((item) => {
         const source = item.source;
@@ -1668,6 +2351,30 @@
       })
       .join("");
     refs.healthPanel.innerHTML = `
+      <section class="coverage-card">
+        <div class="coverage-head">
+          <strong>${escapeHtml(t("coverage.title"))}</strong>
+          <small>${escapeHtml(t("coverage.subtitle"))}</small>
+        </div>
+        <div class="coverage-grid">
+          <span><strong>${coverage.constructionSites || 0}</strong>${escapeHtml(t("coverage.sites"))}</span>
+          <span><strong>${coverage.resolvedNodes || 0}</strong>${escapeHtml(t("coverage.resolved"))}</span>
+          <span><strong>${coverage.inferredNodes || 0}</strong>${escapeHtml(t("coverage.inferred"))}</span>
+          <span><strong>${coverage.unresolvedNodes || 0}</strong>${escapeHtml(t("coverage.unresolved"))}</span>
+          <span><strong>${coverage.dynamicRoutes || 0}</strong>${escapeHtml(t("coverage.dynamic"))}</span>
+          <span><strong>${coverage.subgraphs || 0}</strong>${escapeHtml(t("coverage.subgraphs"))}</span>
+        </div>
+        ${
+          sites.length
+            ? `<div class="coverage-sites"><span>${escapeHtml(t("coverage.sources"))}</span>${sites
+                .map(
+                  (source) =>
+                    `<button type="button" data-reveal-path="${escapeHtml(source.path)}" data-reveal-line="${source.line}" data-reveal-column="${source.column}">${escapeHtml(basename(source.path))}:${source.line + 1}</button>`,
+                )
+                .join("")}</div>`
+            : ""
+        }
+      </section>
       <div class="health-overview">
         <div class="health-metric ${errors ? "bad" : ""}"><strong>${errors}</strong><span>${escapeHtml(t("health.errors"))}</span></div>
         <div class="health-metric ${warnings ? "warn" : ""}"><strong>${warnings}</strong><span>${escapeHtml(t("health.warnings"))}</span></div>
@@ -1680,12 +2387,414 @@
       }`;
   }
 
+  function captureSnapshot() {
+    if (!state.analysis || !currentGraph()) return;
+    state.baseline = {
+      analysis: cloneAnalysis(state.analysis),
+      capturedAt: Date.now(),
+      label: t("review.snapshotLabel", {
+        file: basename(state.analysis.document?.path || ""),
+        graph: currentGraph().variable,
+      }),
+    };
+    state.comparison = compareAnalyses(
+      state.baseline.analysis,
+      state.analysis,
+      currentGraph(),
+    );
+    renderReviewPanel();
+    renderHeader();
+    showToast(t("review.snapshotSaved"));
+  }
+
+  function compareOrSnapshot() {
+    if (!currentGraph()) return;
+    if (!state.baseline) {
+      captureSnapshot();
+    }
+    setActiveTab("review", false);
+    renderReviewPanel();
+  }
+
+  function clearSnapshot() {
+    state.baseline = null;
+    state.comparison = null;
+    renderReviewPanel();
+    renderHeader();
+    showToast(t("review.snapshotCleared"));
+  }
+
+  function traceAttribute(record, key) {
+    if (!record || typeof record !== "object") return undefined;
+    if (record[key] !== undefined) return record[key];
+    if (record.attributes && !Array.isArray(record.attributes)) {
+      if (record.attributes[key] !== undefined) return record.attributes[key];
+    }
+    if (Array.isArray(record.attributes)) {
+      const item = record.attributes.find(
+        (attribute) => attribute.key === key || attribute.name === key,
+      );
+      return item?.value?.stringValue ?? item?.value?.intValue ?? item?.value?.doubleValue ?? item?.value;
+    }
+    return undefined;
+  }
+
+  function collectTraceRecords(payload) {
+    const records = [];
+    const visit = (value, depth = 0) => {
+      if (!value || depth > 8) return;
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item, depth + 1);
+        return;
+      }
+      if (typeof value !== "object") return;
+      const looksLikeStep =
+        value.node !== undefined ||
+        value.nodeId !== undefined ||
+        value.node_id !== undefined ||
+        value.currentNode !== undefined ||
+        value.current_node !== undefined ||
+        value.step !== undefined ||
+        value.event !== undefined ||
+        (value.name !== undefined &&
+          (value.start_time !== undefined ||
+            value.startTimeUnixNano !== undefined ||
+            value.run_type !== undefined ||
+            value.runType !== undefined ||
+            value.status !== undefined));
+      if (looksLikeStep) records.push(value);
+      for (const key of ["steps", "events", "trace", "runs", "child_runs", "childRuns", "spans", "items"]) {
+        if (value[key]) visit(value[key], depth + 1);
+      }
+      if (value.resourceSpans) {
+        for (const resource of value.resourceSpans || []) {
+          for (const scope of resource.scopeSpans || resource.instrumentationLibrarySpans || []) {
+            for (const span of scope.spans || []) visit(span, depth + 1);
+          }
+        }
+      }
+    };
+    visit(payload);
+    if (!records.length) {
+      for (const key of ["logs", "records", "data"]) {
+        if (Array.isArray(payload?.[key])) records.push(...payload[key]);
+      }
+    }
+    return records;
+  }
+
+  function traceTimestamp(record) {
+    const raw =
+      traceAttribute(record, "timestamp") ??
+      traceAttribute(record, "time") ??
+      traceAttribute(record, "start_time") ??
+      traceAttribute(record, "startTime") ??
+      traceAttribute(record, "startTimeUnixNano");
+    if (typeof raw === "number") return raw > 1e15 ? raw / 1e6 : raw;
+    const parsed = Date.parse(raw || "");
+    return Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+  }
+
+  function traceDuration(record) {
+    const explicit =
+      traceAttribute(record, "durationMs") ??
+      traceAttribute(record, "duration_ms") ??
+      traceAttribute(record, "latencyMs") ??
+      traceAttribute(record, "duration");
+    if (typeof explicit === "number" && Number.isFinite(explicit)) return explicit;
+    const start =
+      traceAttribute(record, "start_time") ??
+      traceAttribute(record, "startTimeUnixNano") ??
+      traceAttribute(record, "startTime");
+    const end =
+      traceAttribute(record, "end_time") ??
+      traceAttribute(record, "endTimeUnixNano") ??
+      traceAttribute(record, "endTime");
+    if (start !== undefined && end !== undefined) {
+      const left = typeof start === "number" ? start : Date.parse(start);
+      const right = typeof end === "number" ? end : Date.parse(end);
+      if (Number.isFinite(left) && Number.isFinite(right)) {
+        const scale = String(start).length > 15 ? 1e6 : 1;
+        return Math.max(0, (right - left) / scale);
+      }
+    }
+    return null;
+  }
+
+  function rawTraceNodeName(record) {
+    return String(
+      traceAttribute(record, "node") ??
+        traceAttribute(record, "nodeId") ??
+        traceAttribute(record, "node_id") ??
+        traceAttribute(record, "currentNode") ??
+        traceAttribute(record, "current_node") ??
+        traceAttribute(record, "name") ??
+        traceAttribute(record, "event") ??
+        traceAttribute(record, "step") ??
+        "",
+    ).trim();
+  }
+
+  function matchTraceNode(graph, rawName) {
+    const normalized = rawName
+      .replace(/^.*[./]/, "")
+      .trim()
+      .toLowerCase();
+    if (!normalized) return null;
+    return (
+      graph.nodes.find((node) => {
+        const callable = String(node.callable || "")
+          .replace(/^.*[./]/, "")
+          .split("(")[0]
+          .toLowerCase();
+        return (
+          String(node.id).toLowerCase() === normalized ||
+          String(node.label || "").toLowerCase() === normalized ||
+          callable === normalized
+        );
+      }) || null
+    );
+  }
+
+  function findTraceEdge(graph, from, to) {
+    return (
+      graph.edges.find(
+        (edge) =>
+          edge.from === from &&
+          edge.to === to &&
+          edge.kind === "conditional",
+      ) ||
+      graph.edges.find((edge) => edge.from === from && edge.to === to) ||
+      null
+    );
+  }
+
+  function buildTraceOverlay(payload, fileName, graph) {
+    const records = collectTraceRecords(payload).sort(
+      (left, right) => traceTimestamp(left) - traceTimestamp(right),
+    );
+    const steps = [];
+    const nodeCounts = new Map();
+    const edgeCounts = new Map();
+    const nodes = new Set();
+    const edges = new Set();
+    const errorNodes = new Set();
+    const unmatchedEdges = [];
+    let previousNodeId = null;
+    let totalDuration = 0;
+    for (const record of records) {
+      const rawName = rawTraceNodeName(record);
+      const node = matchTraceNode(graph, rawName);
+      const explicitFromRaw =
+        traceAttribute(record, "from") ??
+        traceAttribute(record, "source") ??
+        traceAttribute(record, "sourceNode");
+      const explicitToRaw =
+        traceAttribute(record, "to") ??
+        traceAttribute(record, "target") ??
+        traceAttribute(record, "targetNode");
+      const explicitFrom = explicitFromRaw
+        ? matchTraceNode(graph, String(explicitFromRaw))
+        : null;
+      const explicitTo = explicitToRaw
+        ? matchTraceNode(graph, String(explicitToRaw))
+        : node;
+      const durationMs = traceDuration(record);
+      if (durationMs !== null) totalDuration += durationMs;
+      const errorValue =
+        traceAttribute(record, "error") ??
+        traceAttribute(record, "exception") ??
+        traceAttribute(record, "status");
+      const hasError =
+        Boolean(errorValue) &&
+        ![false, "ok", "OK", "STATUS_CODE_OK", "success"].includes(errorValue);
+      let edge = null;
+      const fromId = explicitFrom?.id || previousNodeId;
+      const toId = explicitTo?.id || node?.id || null;
+      if (node) {
+        nodes.add(node.id);
+        nodeCounts.set(node.id, (nodeCounts.get(node.id) || 0) + 1);
+        if (hasError) errorNodes.add(node.id);
+      }
+      if (fromId && toId && fromId !== toId) {
+        edge = findTraceEdge(graph, fromId, toId);
+        if (edge) {
+          edges.add(edge.id);
+          edgeCounts.set(edge.id, (edgeCounts.get(edge.id) || 0) + 1);
+        } else {
+          unmatchedEdges.push({ from: fromId, to: toId });
+        }
+      }
+      steps.push({
+        rawName,
+        nodeId: node?.id || null,
+        fromId: fromId || null,
+        toId,
+        edgeId: edge?.id || null,
+        durationMs,
+        error: hasError,
+      });
+      previousNodeId = node?.id || null;
+    }
+    return {
+      fileName,
+      workflowId: graph.workflowId,
+      steps,
+      totalSteps: records.length,
+      matchedSteps: steps.filter((step) => step.nodeId || step.edgeId).length,
+      unknownSteps: steps.filter((step) => !step.nodeId && !step.edgeId).length,
+      nodes,
+      nodeCounts,
+      edges,
+      edgeCounts,
+      errorNodes,
+      unmatchedEdges,
+      totalDuration,
+    };
+  }
+
+  function parseTraceText(text) {
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      const lines = text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (!lines.length) throw error;
+      return lines.map((line) => JSON.parse(line));
+    }
+  }
+
+  function renderReviewPanel() {
+    const graph = currentGraph();
+    const baseline = state.baseline;
+    const comparison = state.comparison;
+    const trace = state.trace;
+    const diffCount = comparison?.changed || 0;
+    const traceIssues = trace
+      ? trace.unknownSteps + trace.unmatchedEdges.length + trace.errorNodes.size
+      : 0;
+    refs.reviewCount.textContent = String(diffCount + traceIssues);
+    refs.compareButton.classList.toggle("active", Boolean(baseline));
+    refs.traceButton.classList.toggle("active", Boolean(trace));
+    if (!graph) {
+      refs.reviewPanel.innerHTML = `<p class="state-message">${escapeHtml(t("review.empty"))}</p>`;
+      return;
+    }
+    const renderChanges = () => {
+      if (!baseline) {
+        return `<p class="state-message">${escapeHtml(t("review.snapshotHint"))}</p>`;
+      }
+      if (comparison?.status === "workflow-added") {
+        return `<p class="review-clear">${escapeHtml(t("review.workflowAdded"))}</p>`;
+      }
+      if (!comparison?.changed) {
+        return `<p class="review-clear">${escapeHtml(t("review.unchanged"))}</p>`;
+      }
+      const rows = [
+        ["added", "review.addedNodes", comparison.addedNodes],
+        ["removed", "review.removedNodes", comparison.removedNodes],
+        ["changed", "review.changedNodes", comparison.changedNodes],
+        ["added", "review.addedEdges", comparison.addedEdges],
+        ["removed", "review.removedEdges", comparison.removedEdges],
+        ["changed", "review.changedFields", comparison.changedFields],
+        ["added", "review.addedFields", comparison.addedFields],
+        ["removed", "review.removedFields", comparison.removedFields],
+      ]
+        .filter(([, , values]) => values.length)
+        .map(
+          ([tone, key, values]) => `
+            <li class="change-row ${tone}">
+              <strong>${escapeHtml(t(key, { count: values.length }))}</strong>
+              <code>${escapeHtml(values.join(", "))}</code>
+            </li>`,
+        )
+        .join("");
+      return `<ul class="change-list">${rows}</ul>`;
+    };
+    const renderTrace = () => {
+      if (!trace) {
+        return `<p class="state-message">${escapeHtml(t("review.traceHint"))}</p>`;
+      }
+      const durations = trace.steps
+        .filter((step) => step.durationMs !== null)
+        .sort((left, right) => right.durationMs - left.durationMs)
+        .slice(0, 5);
+      const errorNames = [...trace.errorNodes].map((id) => {
+        const node = graph.nodes.find((candidate) => candidate.id === id);
+        return displayNodeLabel(node, id);
+      });
+      const unmatched = trace.unmatchedEdges.slice(0, 6);
+      return `
+        <div class="trace-summary">
+          <div class="trace-file"><strong>${escapeHtml(trace.fileName || t("review.traceSource"))}</strong><small>${escapeHtml(t("review.traceMatched", { matched: trace.matchedSteps, total: trace.totalSteps }))}</small></div>
+          <div class="trace-metrics">
+            <span><strong>${trace.matchedSteps}</strong>${escapeHtml(t("review.matched"))}</span>
+            <span><strong>${trace.unknownSteps}</strong>${escapeHtml(t("review.unknown"))}</span>
+            <span><strong>${trace.unmatchedEdges.length}</strong>${escapeHtml(t("review.unmatchedEdges"))}</span>
+            <span><strong>${Math.round(trace.totalDuration)}ms</strong>${escapeHtml(t("review.duration"))}</span>
+          </div>
+        </div>
+        ${
+          errorNames.length
+            ? `<div class="review-alert"><strong>${escapeHtml(t("review.errorNodes"))}</strong><span>${escapeHtml(errorNames.join(", "))}</span></div>`
+            : ""
+        }
+        ${
+          unmatched.length
+            ? `<div class="review-alert possible"><strong>${escapeHtml(t("review.unmatchedTitle"))}</strong>${unmatched
+                .map((edge) => `<code>${escapeHtml(edge.from)} → ${escapeHtml(edge.to)}</code>`)
+                .join("")}</div>`
+            : ""
+        }
+        ${
+          durations.length
+            ? `<div class="trace-slowest"><strong>${escapeHtml(t("review.slowest"))}</strong>${durations
+                .map((step) => {
+                  const node = graph.nodes.find((candidate) => candidate.id === step.nodeId);
+                  return `<span><b>${escapeHtml(displayNodeLabel(node, step.rawName || step.nodeId))}</b><code>${Math.round(step.durationMs)}ms</code></span>`;
+                })
+                .join("")}</div>`
+            : ""
+        }`;
+    };
+    refs.reviewPanel.innerHTML = `
+      <section class="review-section">
+        <div class="review-heading">
+          <div>
+            <h3>${escapeHtml(t("review.snapshotTitle"))}</h3>
+            <p>${escapeHtml(baseline?.label || t("review.snapshotHint"))}</p>
+          </div>
+        </div>
+        <div class="review-actions">
+          <button type="button" class="button secondary compact" data-capture-snapshot>${escapeHtml(baseline ? t("review.recapture") : t("review.capture"))}</button>
+          <button type="button" class="button ghost compact" data-load-baseline>${escapeHtml(t("review.compareJson"))}</button>
+          ${baseline ? `<button type="button" class="button ghost compact" data-clear-baseline>${escapeHtml(t("review.clear"))}</button>` : ""}
+        </div>
+        ${renderChanges()}
+      </section>
+      <section class="review-section trace-section">
+        <div class="review-heading">
+          <div>
+            <h3>${escapeHtml(t("review.traceSection"))}</h3>
+            <p>${escapeHtml(t("review.localOnly"))}</p>
+          </div>
+        </div>
+        <div class="review-actions">
+          <button type="button" class="button secondary compact" data-import-trace>${escapeHtml(t("review.importTrace"))}</button>
+          ${trace ? `<button type="button" class="button ghost compact" data-clear-trace>${escapeHtml(t("review.clear"))}</button>` : ""}
+        </div>
+        ${renderTrace()}
+      </section>`;
+  }
+
   function diagnosticCopy(item) {
     return `
       <span class="diagnostic-dot"></span>
       <span class="diagnostic-copy">
         <strong>${escapeHtml(item.message)}</strong>
-        <code>${escapeHtml(item.code)}${item.source ? ` · ${escapeHtml(basename(item.source.path))}:${item.source.line + 1}` : ""}</code>
+        <code>${escapeHtml(item.certainty === "possible" ? t("coverage.possible") : item.code)}${item.certainty === "possible" ? ` · ${escapeHtml(item.code)}` : ""}${item.source ? ` · ${escapeHtml(basename(item.source.path))}:${item.source.line + 1}` : ""}</code>
       </span>`;
   }
 
@@ -1697,6 +2806,7 @@
     renderFocusPanel();
     renderStatePanel();
     renderHealthPanel();
+    renderReviewPanel();
     setActiveTab(state.activeTab, false);
   }
 
@@ -2171,6 +3281,10 @@
       if (!nodeElement) return;
       const graph = currentGraph();
       const node = graph?.nodes.find((item) => item.id === nodeElement.dataset.id);
+      if (node?.subgraph?.graphId) {
+        openSubgraph(node.subgraph.graphId);
+        return;
+      }
       if (node?.source) {
         postToHost({
           op: "reveal",
@@ -2183,7 +3297,7 @@
   }
 
   function cycleTab(direction) {
-    const tabs = ["focus", "state", "health"];
+    const tabs = ["focus", "state", "health", "review"];
     const current = tabs.indexOf(state.activeTab);
     const next = (current + direction + tabs.length) % tabs.length;
     setActiveTab(tabs[next], true);
@@ -2192,13 +3306,49 @@
   function bindControls() {
     refs.graphSelect.addEventListener("change", () => {
       state.graphId = refs.graphSelect.value;
+      if (state.pinned) {
+        state.pinnedWorkflowId = currentGraph()?.workflowId || null;
+        state.pinnedVariable = currentGraph()?.variable || null;
+      }
       state.selectedNodeId = null;
       state.lensField = null;
       state.searchMatches = [];
       state.searchMatchIndex = 0;
+      state.graphStack = [];
+      state.pathExplorer = {
+        start: "",
+        end: "",
+        routes: [],
+        cycles: [],
+        index: 0,
+        nodes: new Set(),
+        edges: new Set(),
+      };
+      syncGraphContext();
       attachGraph({ resetLayout: true, animate: true, fit: true });
     });
     refs.refreshButton.addEventListener("click", () => requestAnalyze("manual"));
+    refs.pinButton.addEventListener("click", togglePinned);
+    refs.catalogButton.addEventListener("click", () => {
+      if (state.catalogOpen) closeCatalog();
+      else openCatalog();
+    });
+    refs.catalogCloseButton.addEventListener("click", closeCatalog);
+    refs.catalogRefreshButton.addEventListener("click", requestCatalog);
+    refs.catalogSearchInput.addEventListener("input", () => {
+      state.catalogQuery = refs.catalogSearchInput.value;
+      renderCatalog();
+    });
+    refs.catalogResults.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-workflow-index]");
+      if (button) openCatalogWorkflow(Number(button.dataset.workflowIndex));
+    });
+    refs.compareButton.addEventListener("click", compareOrSnapshot);
+    refs.traceButton.addEventListener("click", () => {
+      setActiveTab("review", false);
+      refs.traceFileInput.value = "";
+      refs.traceFileInput.click();
+    });
     refs.searchInput.addEventListener("input", () => {
       state.searchMatchIndex = 0;
       runSearch();
@@ -2264,11 +3414,19 @@
         refs.exportMenu.hidden = true;
         refs.exportButton.setAttribute("aria-expanded", "false");
       }
+      if (
+        state.catalogOpen &&
+        !event.target.closest?.("#catalogPanel") &&
+        !event.target.closest?.("#catalogButton")
+      ) {
+        closeCatalog();
+      }
     });
 
     refs.tabFocus.addEventListener("click", () => setActiveTab("focus", false));
     refs.tabState.addEventListener("click", () => setActiveTab("state", false));
     refs.tabHealth.addEventListener("click", () => setActiveTab("health", false));
+    refs.tabReview.addEventListener("click", () => setActiveTab("review", false));
     refs.healthButton.addEventListener("click", () => setActiveTab("health", false));
     refs.languageSwitch.addEventListener("click", (event) => {
       const button = event.target.closest("[data-locale]");
@@ -2287,6 +3445,25 @@
     refs.focusPanel.addEventListener("click", handleInspectorClick);
     refs.statePanel.addEventListener("click", handleInspectorClick);
     refs.healthPanel.addEventListener("click", handleInspectorClick);
+    refs.focusPanel.addEventListener("change", (event) => {
+      if (event.target.matches("[data-path-start]")) {
+        state.pathExplorer.start = event.target.value;
+        state.pathExplorer.searched = false;
+        state.pathExplorer.routes = [];
+        state.pathExplorer.nodes = new Set();
+        state.pathExplorer.edges = new Set();
+      }
+      if (event.target.matches("[data-path-end]")) {
+        state.pathExplorer.end = event.target.value;
+        state.pathExplorer.searched = false;
+        state.pathExplorer.routes = [];
+        state.pathExplorer.nodes = new Set();
+        state.pathExplorer.edges = new Set();
+      }
+    });
+    refs.reviewPanel.addEventListener("click", handleReviewClick);
+    refs.analysisFileInput.addEventListener("change", handleAnalysisFile);
+    refs.traceFileInput.addEventListener("change", handleTraceFile);
 
     refs.rehearsalStepButton.addEventListener("click", stepRehearsal);
     refs.rehearsalBackButton.addEventListener("click", backRehearsal);
@@ -2311,7 +3488,10 @@
         return;
       }
       if (event.key === "Escape") {
-        if (!refs.exportMenu.hidden) {
+        if (state.catalogOpen) {
+          closeCatalog();
+          refs.catalogButton.focus();
+        } else if (!refs.exportMenu.hidden) {
           refs.exportMenu.hidden = true;
           refs.exportButton.setAttribute("aria-expanded", "false");
         } else if (refs.searchInput.value) {
@@ -2338,6 +3518,32 @@
   }
 
   function handleInspectorClick(event) {
+    const subgraphButton = event.target.closest("[data-open-subgraph]");
+    if (subgraphButton) {
+      openSubgraph(subgraphButton.dataset.openSubgraph);
+      return;
+    }
+    if (event.target.closest("[data-back-graph]")) {
+      returnToParentGraph();
+      return;
+    }
+    if (event.target.closest("[data-find-paths]")) {
+      findExplorerPaths();
+      return;
+    }
+    const pathRoute = event.target.closest("[data-path-route]");
+    if (pathRoute) {
+      const index = Number(pathRoute.dataset.pathRoute);
+      state.pathExplorer.index = index;
+      showPathRoute(state.pathExplorer.routes[index]);
+      return;
+    }
+    const cycleRoute = event.target.closest("[data-cycle-route]");
+    if (cycleRoute) {
+      const route = state.pathExplorer.cycles[Number(cycleRoute.dataset.cycleRoute)];
+      showPathRoute(route);
+      return;
+    }
     const reveal = event.target.closest("[data-reveal-path]");
     if (reveal) {
       postToHost({
@@ -2369,7 +3575,105 @@
     }
   }
 
+  function handleReviewClick(event) {
+    if (event.target.closest("[data-capture-snapshot]")) {
+      captureSnapshot();
+      return;
+    }
+    if (event.target.closest("[data-clear-baseline]")) {
+      clearSnapshot();
+      return;
+    }
+    if (event.target.closest("[data-load-baseline]")) {
+      refs.analysisFileInput.value = "";
+      refs.analysisFileInput.click();
+      return;
+    }
+    if (event.target.closest("[data-import-trace]")) {
+      refs.traceFileInput.value = "";
+      refs.traceFileInput.click();
+      return;
+    }
+    if (event.target.closest("[data-clear-trace]")) {
+      state.trace = null;
+      state.traceFileName = "";
+      applyVisibilityClasses();
+      renderReviewPanel();
+      showToast(t("review.traceCleared"));
+    }
+  }
+
+  async function handleAnalysisFile() {
+    const file = refs.analysisFileInput.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed?.graphs)) {
+        throw new Error(t("review.invalidAnalysis"));
+      }
+      state.baseline = {
+        analysis: parsed,
+        capturedAt: Date.now(),
+        label: file.name,
+      };
+      state.comparison = compareAnalyses(parsed, state.analysis, currentGraph());
+      renderReviewPanel();
+      renderHeader();
+      showToast(t("review.baselineLoaded"));
+    } catch (error) {
+      showToast(t("review.importFailed", { message: error.message || error }), "error");
+    } finally {
+      refs.analysisFileInput.value = "";
+    }
+  }
+
+  async function handleTraceFile() {
+    const file = refs.traceFileInput.files?.[0];
+    const graph = currentGraph();
+    if (!file || !graph) return;
+    try {
+      const payload = parseTraceText(await file.text());
+      const trace = buildTraceOverlay(payload, file.name, graph);
+      if (!trace.totalSteps) {
+        throw new Error(t("review.noTraceSteps"));
+      }
+      state.trace = trace;
+      state.traceFileName = file.name;
+      applyVisibilityClasses();
+      renderReviewPanel();
+      setActiveTab("review", false);
+      showToast(
+        t("review.traceLoaded", {
+          matched: trace.matchedSteps,
+          total: trace.totalSteps,
+        }),
+      );
+    } catch (error) {
+      showToast(t("review.importFailed", { message: error.message || error }), "error");
+    } finally {
+      refs.traceFileInput.value = "";
+    }
+  }
+
   function initialize() {
+    try {
+      const saved = JSON.parse(
+        window.localStorage.getItem("threadAtlas.recentWorkflows") || "[]",
+      );
+      if (Array.isArray(saved)) {
+        state.recentWorkflows = saved
+          .filter(
+            (item) =>
+              item &&
+              typeof item.workflowId === "string" &&
+              typeof item.path === "string" &&
+              typeof item.variable === "string",
+          )
+          .slice(0, 8);
+      }
+    } catch {
+      state.recentWorkflows = [];
+    }
     bindGraphPointerEvents();
     bindControls();
     applyStaticTranslations();
@@ -2382,6 +3686,7 @@
     }
     window.__threadAtlas = {
       acceptAnalysis,
+      acceptCatalog,
       showAnalysisError,
       requestAnalyze,
       selectNode,
@@ -2393,6 +3698,11 @@
       setActiveTab,
       fitGraph,
       chooseLocale,
+      captureSnapshot,
+      compareOrSnapshot,
+      openCatalog,
+      openSubgraph,
+      renderReviewPanel,
       state,
     };
     requestAnalyze("initial");

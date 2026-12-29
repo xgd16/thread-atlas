@@ -1,3 +1,16 @@
+## 0.2.0
+
+- Add a pinned workflow mode so jumping to source or focusing another editor does not replace the graph being inspected.
+- Add an on-demand project workflow catalog with file, variable, graph kind, state, node count, diagnostics, search, and refresh.
+- Expand local and imported builder/factory functions with statically known arguments, while labeling inferred nodes.
+- Link compiled graphs used as nodes and provide subgraph drill-down with parent navigation.
+- Add path exploration for shortest routes, bounded simple routes, and detected loops.
+- Add path-aware diagnostics for routes that cannot reach END, closed cycles, and possible undeclared state writes, with certain/possible confidence.
+- Show analysis coverage, construction source locations, inferred/unresolved nodes, dynamic routes, and subgraph counts.
+- Capture an in-memory snapshot or load a previous analysis JSON to compare nodes, routes, and state fields.
+- Import local JSON/JSONL traces to overlay observed nodes, loops, errors, duration, and runtime-only edges without network or execution.
+- Keep analysis JSON v1 import compatibility while emitting schema v2 for current analyses.
+
 ## 0.1.3
 
 - Adapt the layout for narrow panels: header controls stack cleanly, the workflow picker and search field use the full available width, and the page no longer overflows horizontally.

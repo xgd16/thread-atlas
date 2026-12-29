@@ -12,7 +12,9 @@ Thread Atlas 是一个面向 [OpenIDEA](https://github.com/l0ng-ai/openidea) 的
 
 - **中英文双语**：插件清单、命令菜单、状态栏、说明文档和工具窗口都支持中英文；默认跟随 OpenIDEA 语言，也可在工具窗口右上角即时切换 `EN / 中文`。
 - **实时发现工作流**：分析当前 Python 编辑器内容，包括尚未保存的修改和条件分支。
+- **固定工作流与项目目录**：可将当前图固定到源文件，安全跳转节点定义；也可按需扫描项目，按文件、变量、类型和状态检索工作流。
 - **跨文件解析**：沿 `from workers import node_fn` 等导入关系读取项目内 Python 文件，定位真正的节点与路由函数。
+- **构建函数与子图**：展开参数可静态确定的本地／导入 builder、factory；识别作为节点使用的已编译子图，并支持下钻和返回父图。
 - **图谱类型**：支持 `StateGraph`、`MessageGraph` 和 `Graph`。
 - **构图 API**：识别 `add_node`、`add_edge`、`add_conditional_edges`、`set_entry_point`、`set_finish_point`、`add_sequence` 和 `compile`。
 - **循环批量构图**：展开遍历字面量列表、元组或字典 `.items()`（以及 `enumerate`）的 `for` 循环，将循环体内的 `add_node` / `add_edge` 识别为独立节点和边。
@@ -20,11 +22,13 @@ Thread Atlas 是一个面向 [OpenIDEA](https://github.com/l0ng-ai/openidea) 的
 - **状态 Schema**：解析 `TypedDict`、`dataclass`、`MessagesState` 和 Pydantic 风格模型，包括继承、默认值、`Annotated[type, reducer]`。
 - **状态读写分析**：对解析到的节点函数执行轻量的静态访问分析，识别 `state["field"]`、`state.get("field")`、`state.field` 以及返回值/更新字典中的字段。
 - **交互式画布**：拖拽节点、平移/缩放、分层自动布局、聚焦模式、节点类型筛选和搜索。
+- **路径探索**：选择任意起点和终点，查看最短路线、有上限的全部简单路线，以及检测到的回环。
 - **状态透镜**：选择一个状态字段后，只突出读取或写入该字段的节点与相关边。
 - **路线演练**：不执行 Python，只按图结构从 Start 手动选择条件分支并前进/后退，用于检查可达路径和回环。
-- **结构检查**：报告不可达节点、死路、缺少入口、未知目标、动态分支、外部 callable 和闲置状态字段。
+- **结构检查与解析覆盖**：报告不可达节点、死路、无法到达终点、封闭回环、可能未声明的状态写入、动态分支、外部 callable 和闲置状态字段；同时显示构图来源和解析置信度。
 - **焦点剖面**：查看节点 callable、docstring、定义文件/行号、邻接关系、状态读写和备注。
 - **导出**：保存为 SVG、2× PNG 或可移植分析 JSON。
+- **快照与运行轨迹**：比较修改前后的节点、路线和状态字段；也可导入本地 JSON/JSONL 轨迹，叠加实际路径、回环、错误、耗时和静态图缺失的运行边。
 - **主题适配**：自动跟随 OpenIDEA 的浅色/深色主题，支持键盘焦点和 `prefers-reduced-motion`。
 
 ## 截图与视觉方向
@@ -90,7 +94,7 @@ openidea-plugin link
 在 OpenIDEA 的 **设置 › 插件** 齿轮菜单中选择 **从磁盘安装插件…**，选择本目录即可。也可以先打包：
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.3.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.2.0.oiplugin
 ```
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
@@ -103,7 +107,7 @@ openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.3.oiplugin
 
 1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
 2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
-3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.3`）；
+3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.2.0`）；
 4. 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥为插件包签名（写入 `SIGNATURE.json`）；
 5. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
 
@@ -136,6 +140,26 @@ openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.3.oiplugin
 | `⌘F` / `Ctrl+F` | 聚焦搜索框 |
 | `Enter`（搜索框） | 跳到下一个匹配节点 |
 | `Esc` | 清除搜索、菜单或选择 |
+
+### 固定工作流与项目目录
+
+- 点击顶栏 **固定** 后，Thread Atlas 会继续刷新该文件与图变量；跳去节点函数或编辑其他文件不会替换当前图谱。
+- 点击 **工作流** 会按需扫描项目中的 Python 文件。目录支持搜索，并显示图类型、状态 Schema、节点数和检查数量；选择结果后会自动固定该图。
+- 固定模式优先读取仍打开的未保存编辑，文件不在编辑器缓冲区时再读取磁盘内容。
+
+### 子图、路径探索与解析覆盖
+
+- 编译后的图作为节点使用时显示为“子图”节点；点击 **展开子图** 可进入内部图谱，再返回父工作流。
+- 带已知参数的本地或导入 builder/factory 会展开为具体图，节点标记为“推断”；无法静态确定的内容仍保持动态或未解析。
+- 在焦点页的 **路径探索** 中选择起点和终点，可查看最短路线、简单路线和检测到的回环。
+- **检查** 页会列出构图源码位置、已解析／推断／未解析节点、动态路由和子图数量。路径问题会明确标记为“确定”或“可能”。
+
+### 快照比较与本地轨迹
+
+- 点击 **比较** 捕获当前分析快照；继续修改代码后，评审页会列出节点、连线和状态字段的新增、删除与变化。
+- 也可载入以前导出的分析 JSON 作为基线。当前版本输出 schema v2，并继续兼容载入 schema v1。
+- 点击 **轨迹** 导入本地 LangGraph/Smith 风格 JSON 或 JSONL 步骤。匹配到的节点和边会叠加在画布上，仅轨迹中出现的边、未知节点、错误和耗时会在评审页列出。
+- 文件选择和解析全部在本地完成，不需要网络、凭据或 Python 进程。
 
 ### 状态透镜
 
@@ -266,7 +290,7 @@ Thread Atlas 只申请两个低风险能力：
 | 能力 | 用途 |
 |---|---|
 | `editor.read` | 读取当前编辑器的未保存文本、路径和语言 |
-| `project.read` | 读取打开项目中的 Python 导入目标，并允许跳转到项目文件 |
+| `project.read` | 解析导入与构建函数、刷新固定图，并按需生成项目工作流目录 |
 
 没有：
 
@@ -284,6 +308,7 @@ Thread Atlas 的解析器是面向 LangGraph 构图代码的轻量结构化解�
 - 对动态拼接的节点名、运行时生成的路由图、变量重绑定等情况可能只能给出动态节点或提示；
 - 节点读写字段分析基于源码模式匹配，可能把同名键误判为状态写入；
 - “路线演练”是静态图遍历，不解释 router 函数条件，也不执行 LangGraph。
+- 运行轨迹只按节点名、callable 和静态边做匹配；未知步骤与仅运行时出现的边会单独列出，不会被悄悄补进静态图。
 
 这些边界会在界面中以备注或结构检查项呈现，而不是假装成运行时结果。
 
@@ -329,14 +354,18 @@ openidea-plugin check
 - `dataclass` + `add_sequence`；
 - 多文件 import 解析与源码位置；
 - 字面量 `for` 循环展开（节点、边与字典 `.items()`）；
+- 本地与跨文件 builder/factory 展开，以及推断节点标记；
+- 编译子图链接、父子关系和覆盖摘要；
+- 封闭回环、无法到达终点和可能未声明状态写入的诊断置信度；
 - 中英文界面、节点说明、诊断消息与宿主语言切换；
-- MockHost 下的视图消息分析与项目文件跳转边界。
+- MockHost 下的活动文件分析、固定文件刷新、项目目录、源码跳转边界。
 
 调试解析器输出：
 
 ```sh
 cargo run --example dump_analysis -- samples/support_studio.py
 cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_file
+cargo run --example dump_analysis -- samples/subgraph_builder.py
 ```
 
 ## 发布到 OpenIDEA 市场
@@ -349,7 +378,7 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.1.3.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.2.0.oiplugin
    ```
 
 3. **自动发布**：发布 `v<version>` 的 GitHub Release 后，`.github/workflows/release.yml` 会自动构建、使用 `OPENIDEA_SIGNING_KEY` 签名，并上传 `xgd16.thread-atlas-<version>.oiplugin` 与 `SHA256SUMS`。
@@ -359,8 +388,8 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.1.3"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.3/xgd16.thread-atlas-0.1.3.oiplugin"
+   version = "0.2.0"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.2.0/xgd16.thread-atlas-0.2.0.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 
@@ -368,10 +397,10 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
 
 ## 后续路线
 
-- 导入 LangGraph Platform 导出的运行轨迹，与静态图叠加；
+- 适配更多 LangGraph Platform／追踪服务导出的轨迹格式（当前已支持本地通用 JSON 与 JSONL 叠加）；
 - 读取 `flywheel`/平台 API 的 checkpoint，展示状态快照；
 - 支持更多动态路由模式，如自定义 reducer 与运行时注册节点；
-- 多图引用、子图折叠和跨文件 graph composition；
+- 扩展方法调用、重导出和多层递归 builder 的跨文件 graph composition；
 - 可选的运行时调试桥（仍将通过显式 `process:` 授权并保持默认关闭）。
 
 ## License

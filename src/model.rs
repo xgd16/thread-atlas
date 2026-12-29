@@ -1,16 +1,18 @@
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Analysis {
     pub schema: u32,
     pub document: DocumentInfo,
     pub graphs: Vec<GraphModel>,
     pub states: Vec<StateDefinition>,
     pub diagnostics: Vec<Diagnostic>,
+    pub coverage: CoverageSummary,
 }
 
 impl Analysis {
-    pub const SCHEMA_VERSION: u32 = 1;
+    pub const SCHEMA_VERSION: u32 = 2;
 
     pub fn empty(document: DocumentInfo) -> Self {
         Self {
@@ -19,11 +21,13 @@ impl Analysis {
             graphs: Vec::new(),
             states: Vec::new(),
             diagnostics: Vec::new(),
+            coverage: CoverageSummary::default(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct DocumentInfo {
     pub path: String,
     pub name: String,
@@ -37,6 +41,7 @@ pub struct DocumentInfo {
 #[serde(rename_all = "camelCase")]
 pub struct GraphModel {
     pub id: String,
+    pub workflow_id: String,
     pub variable: String,
     pub kind: String,
     pub title: String,
@@ -45,8 +50,35 @@ pub struct GraphModel {
     pub implemented_state: bool,
     pub entry_point: Option<String>,
     pub compiled_variables: Vec<String>,
+    pub source: SourceRef,
+    pub builder: Option<String>,
+    pub parent_graph_id: Option<String>,
+    pub child_graph_ids: Vec<String>,
+    pub coverage: GraphCoverage,
     pub nodes: Vec<NodeModel>,
     pub edges: Vec<EdgeModel>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageSummary {
+    pub graphs: usize,
+    pub resolved_nodes: usize,
+    pub inferred_nodes: usize,
+    pub unresolved_nodes: usize,
+    pub dynamic_routes: usize,
+    pub subgraphs: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCoverage {
+    pub construction_sites: usize,
+    pub resolved_nodes: usize,
+    pub inferred_nodes: usize,
+    pub unresolved_nodes: usize,
+    pub dynamic_routes: usize,
+    pub subgraphs: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -56,11 +88,21 @@ pub struct NodeModel {
     pub label: String,
     pub callable: Option<String>,
     pub kind: String,
+    /// `resolved`, `inferred`, `builtin`, `dynamic`, `missing`, or `synthetic`.
+    pub resolution: String,
+    pub subgraph: Option<SubgraphRef>,
     pub source: Option<SourceRef>,
     pub doc: Option<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
     pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubgraphRef {
+    pub graph_id: String,
+    pub variable: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -107,10 +149,37 @@ pub struct StateField {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkflowSummary {
+    pub workflow_id: String,
+    pub path: String,
+    pub file_name: String,
+    pub variable: String,
+    pub kind: String,
+    pub title: String,
+    pub state: Option<String>,
+    pub node_count: usize,
+    pub edge_count: usize,
+    pub diagnostic_count: usize,
+    pub warning_count: usize,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowCatalog {
+    pub workflows: Vec<WorkflowSummary>,
+    pub scanned_files: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     pub severity: String,
     pub code: String,
     pub message: String,
+    /// `certain`, `possible`, or `informational`.
+    pub certainty: String,
     pub graph_id: Option<String>,
     pub node_id: Option<String>,
     pub edge_id: Option<String>,
@@ -123,6 +192,7 @@ impl Diagnostic {
             severity: "info".into(),
             code: code.into(),
             message: message.into(),
+            certainty: "informational".into(),
             graph_id: None,
             node_id: None,
             edge_id: None,
@@ -133,6 +203,7 @@ impl Diagnostic {
     pub fn warning(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: "warning".into(),
+            certainty: "certain".into(),
             ..Self::info(code, message)
         }
     }
@@ -140,6 +211,7 @@ impl Diagnostic {
     pub fn error(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             severity: "error".into(),
+            certainty: "certain".into(),
             ..Self::info(code, message)
         }
     }
@@ -161,6 +233,11 @@ impl Diagnostic {
 
     pub fn at(mut self, source: SourceRef) -> Self {
         self.source = Some(source);
+        self
+    }
+
+    pub fn possible(mut self) -> Self {
+        self.certainty = "possible".into();
         self
     }
 }

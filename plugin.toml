@@ -1,12 +1,12 @@
 id = "xgd16.thread-atlas"
 name = "Thread Atlas"
-version = "0.1.3"
-description = "Explore LangGraph workflows as an interactive route map, with state lenses, static flow rehearsal, and code navigation."
+version = "0.2.0"
+description = "Explore project LangGraph workflows with pinned maps, subgraphs, path checks, snapshot comparison, and local trace overlays."
 description-file = "DESCRIPTION.md"
 authors = ["xgd16 (https://github.com/xgd16)"]
 homepage = "https://github.com/xgd16/thread-atlas"
 license = "MIT"
-change-notes = "0.1.3 — adapt the layout for narrow panels: stacked header controls, full-width workflow picker and search, no horizontal overflow. 0.1.2 — expand literal for-loops into individual graph nodes and edges. 0.1.1 — escape source filenames in the diagnostics panel. 0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export."
+change-notes = "0.2.0 — project workflow catalog, pinned workflows, expandable subgraphs, builder/factory expansion, path exploration, path-aware checks, snapshot comparison, and local trace overlay. 0.1.3 — narrow-panel layout improvements."
 change-notes-file = "CHANGELOG.md"
 categories = ["ai", "languages", "tools"]
 icon = "icons/thread-atlas.svg"
@@ -20,7 +20,7 @@ required = ["editor.read", "project.read"]
 
 [capabilities.reasons]
 "editor.read" = "Reads the active Python document, including unsaved edits, to build the live graph map and jump back to node definitions."
-"project.read" = "Searches the open project for imported node and router functions so multi-file LangGraph workflows can be resolved."
+"project.read" = "Resolves imported nodes and builders, reads a pinned workflow file, and builds the on-demand project workflow catalog."
 
 [[contributes.commands]]
 id = "open"
@@ -33,6 +33,30 @@ id = "refresh"
 title = "Refresh Current LangGraph Workflow with Thread Atlas"
 category = "LangGraph"
 icon = "icons/refresh.svg"
+
+[[contributes.commands]]
+id = "browse"
+title = "Browse Project LangGraph Workflows with Thread Atlas"
+category = "LangGraph"
+icon = "icons/command.svg"
+
+[[contributes.commands]]
+id = "pin"
+title = "Pin or Follow LangGraph Workflow with Thread Atlas"
+category = "LangGraph"
+icon = "icons/command.svg"
+
+[[contributes.commands]]
+id = "compare"
+title = "Compare LangGraph Workflow Snapshot with Thread Atlas"
+category = "LangGraph"
+icon = "icons/command.svg"
+
+[[contributes.commands]]
+id = "trace"
+title = "Import Local LangGraph Trace with Thread Atlas"
+category = "LangGraph"
+icon = "icons/command.svg"
 
 [[contributes.menus]]
 menu = "editor.context"

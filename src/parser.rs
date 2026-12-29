@@ -72,18 +72,20 @@ fn analyze_with_locale(
         project_root: project_root.clone(),
     };
     let unit = Unit::parse(&document.path, &document.text);
-    let drafts = parse_graph_drafts(&unit);
+    let mut drafts = parse_graph_drafts(&unit);
     let mut resolver = Resolver {
         project_root: project_root.clone(),
         read_file,
         cache: HashMap::new(),
     };
+    append_imported_builder_drafts(&unit, &mut resolver, &mut drafts);
+    link_subgraph_drafts(&mut drafts);
     let mut graphs = Vec::with_capacity(drafts.len());
     let mut diagnostics = Vec::new();
 
     for (index, draft) in drafts.iter().enumerate() {
         let (graph, mut graph_diagnostics) =
-            materialize_graph(index, draft, &unit, &mut resolver, locale);
+            materialize_graph(index, draft, &drafts, &unit, &mut resolver, locale);
         diagnostics.append(&mut graph_diagnostics);
         graphs.push(graph);
     }
@@ -132,17 +134,34 @@ fn analyze_with_locale(
         ));
     }
 
+    let coverage = summarize_coverage(&graphs);
+
     Analysis {
         schema: Analysis::SCHEMA_VERSION,
         document: doc_info,
         graphs,
         states,
         diagnostics,
+        coverage,
     }
 }
 
 fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+}
+
+fn stable_workflow_id(path: &str, variable: &str) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in path
+        .replace('\\', "/")
+        .bytes()
+        .chain([0])
+        .chain(variable.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("wf-{hash:016x}")
 }
 
 #[derive(Clone, Debug)]
@@ -1649,6 +1668,7 @@ struct GraphDraft {
     kind: String,
     state_expr: Option<String>,
     constructor: SourceRef,
+    builder: Option<String>,
     nodes: Vec<NodeDraft>,
     edges: Vec<EdgeDraft>,
     conditionals: Vec<ConditionalDraft>,
@@ -1661,6 +1681,8 @@ struct GraphDraft {
 struct NodeDraft {
     id: String,
     callable: Option<String>,
+    subgraph_index: Option<usize>,
+    inferred: bool,
     source: SourceRef,
 }
 
@@ -2016,8 +2038,298 @@ fn expand_loop_statements_with_env(
     out
 }
 
+#[derive(Clone, Debug)]
+struct BuilderParameter {
+    name: String,
+    default: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct BuilderTemplate {
+    parameters: Vec<BuilderParameter>,
+    body: String,
+    body_line: usize,
+    returns_compiled: bool,
+}
+
+fn collect_builder_templates(
+    lines: &[String],
+) -> (HashMap<String, BuilderTemplate>, Vec<(usize, usize)>) {
+    let mut templates = HashMap::new();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim_start();
+        let def_pos = if trimmed.starts_with("async def ") {
+            trimmed.find("def ")
+        } else if trimmed.starts_with("def ") {
+            Some(0)
+        } else {
+            None
+        };
+        let Some(def_pos) = def_pos else {
+            i += 1;
+            continue;
+        };
+        let after = &trimmed[def_pos + 4..];
+        let name: String = after
+            .chars()
+            .take_while(|c| *c == '_' || c.is_alphanumeric())
+            .collect();
+        if name.is_empty() {
+            i += 1;
+            continue;
+        }
+        let indent = indent_width(&lines[i]);
+        let mut header_end = i;
+        let mut header = lines[i].clone();
+        while !header.trim_end().ends_with(':') && header_end + 1 < lines.len() {
+            header_end += 1;
+            header.push('\n');
+            header.push_str(&lines[header_end]);
+        }
+        let mut end = header_end + 1;
+        while end < lines.len() {
+            let candidate = &lines[end];
+            if candidate.trim().is_empty() || candidate.trim_start().starts_with('#') {
+                end += 1;
+                continue;
+            }
+            if indent_width(candidate) <= indent {
+                break;
+            }
+            end += 1;
+        }
+        let body = dedent_lines(&lines[header_end + 1..end]);
+        let is_builder = find_graph_constructor(&body).is_some();
+        if is_builder {
+            let parameters = parse_builder_parameters(&header);
+            let returns_compiled = body.contains(".compile(");
+            spans.push((i, end));
+            templates.entry(name).or_insert(BuilderTemplate {
+                parameters,
+                body,
+                body_line: header_end + 1,
+                returns_compiled,
+            });
+        }
+        i = end.max(i + 1);
+    }
+    (templates, spans)
+}
+
+fn dedent_lines(lines: &[String]) -> String {
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| indent_width(line))
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                String::new()
+            } else {
+                let mut consumed = 0;
+                let mut chars = line.chars();
+                let mut out = String::new();
+                for c in &mut chars {
+                    let width = if c == '\t' { 4 } else { 1 };
+                    if consumed + width > indent {
+                        out.push(c);
+                        out.extend(chars);
+                        break;
+                    }
+                    consumed += width;
+                }
+                out
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn parse_builder_parameters(header: &str) -> Vec<BuilderParameter> {
+    let Some(open) = header.find('(') else {
+        return Vec::new();
+    };
+    let Some(close) = find_matching_paren(header, open) else {
+        return Vec::new();
+    };
+    split_top_level(&header[open + 1..close], ',')
+        .into_iter()
+        .filter_map(|part| {
+            let part = part.trim();
+            if part.is_empty() || matches!(part, "*" | "/") || part.starts_with("**") {
+                return None;
+            }
+            let (left, default) = split_assignment(part)
+                .map(|(left, right)| (left.trim(), Some(right.trim().to_owned())))
+                .unwrap_or((part, None));
+            let name = left
+                .split(':')
+                .next()
+                .unwrap_or(left)
+                .trim()
+                .trim_start_matches('*');
+            is_identifier(name).then(|| BuilderParameter {
+                name: name.to_owned(),
+                default,
+            })
+        })
+        .collect()
+}
+
+fn builder_calls(statements: &[Statement]) -> Vec<(String, String, ArgList)> {
+    let mut calls = Vec::new();
+    for statement in statements {
+        let text = statement.text.trim();
+        let Some((left, right)) = split_assignment(text) else {
+            continue;
+        };
+        let lhs = left.split(':').next().unwrap_or(left).trim();
+        if !is_identifier(lhs) {
+            continue;
+        }
+        let right = right.trim();
+        let name: String = right
+            .chars()
+            .take_while(|c| *c == '_' || c.is_alphanumeric() || *c == '.')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let open = name.len();
+        if !right[open..].starts_with('(') {
+            continue;
+        }
+        let Some(close) = find_matching_paren(right, open) else {
+            continue;
+        };
+        if !right[close + 1..].trim().is_empty() {
+            continue;
+        }
+        calls.push((
+            lhs.to_owned(),
+            name,
+            ArgList::parse(&right[open + 1..close]),
+        ));
+    }
+    calls
+}
+
+fn bind_builder_arguments(
+    parameters: &[BuilderParameter],
+    args: &ArgList,
+) -> Option<HashMap<String, String>> {
+    if args.positional.len() > parameters.len() {
+        return None;
+    }
+    if args
+        .positional
+        .iter()
+        .chain(args.named.values())
+        .any(|value| value.trim_start().starts_with('*'))
+    {
+        return None;
+    }
+    if args
+        .named
+        .keys()
+        .any(|name| !parameters.iter().any(|parameter| parameter.name == *name))
+    {
+        return None;
+    }
+    let mut bindings = HashMap::new();
+    for (index, parameter) in parameters.iter().enumerate() {
+        let value = args
+            .named
+            .get(&parameter.name)
+            .cloned()
+            .or_else(|| args.positional.get(index).cloned())
+            .or_else(|| parameter.default.clone())?;
+        bindings.insert(parameter.name.clone(), value);
+    }
+    Some(bindings)
+}
+
+fn substitute_parameters(text: &str, bindings: &HashMap<String, String>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                i += 1;
+                out.push(chars[i]);
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            quote = Some(c);
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '_' || c.is_alphabetic() {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i] == '_' || chars[i].is_alphanumeric()) {
+                i += 1;
+            }
+            let token: String = chars[start..i].iter().collect();
+            let previous = chars[..start]
+                .iter()
+                .rev()
+                .find(|candidate| !candidate.is_whitespace());
+            let next = chars[i..]
+                .iter()
+                .find(|candidate| !candidate.is_whitespace());
+            let is_keyword =
+                next == Some(&'=') && chars.get(i + 1).is_some_and(|candidate| *candidate != '=');
+            if previous == Some(&'.') || is_keyword {
+                out.push_str(&token);
+            } else {
+                out.push_str(bindings.get(&token).map(String::as_str).unwrap_or(&token));
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn offset_draft_lines(draft: &mut GraphDraft, offset: u32) {
+    draft.constructor.line += offset;
+    for node in &mut draft.nodes {
+        node.source.line += offset;
+    }
+    for edge in &mut draft.edges {
+        edge.source.line += offset;
+    }
+    for conditional in &mut draft.conditionals {
+        conditional.source.line += offset;
+    }
+}
+
 fn parse_graph_drafts(unit: &Unit) -> Vec<GraphDraft> {
-    let raw_statements = collect_statements(&unit.lines, 0);
+    let (builder_templates, builder_spans) = collect_builder_templates(&unit.lines);
+    let raw_statements: Vec<Statement> = collect_statements(&unit.lines, 0)
+        .into_iter()
+        .filter(|statement| {
+            !builder_spans
+                .iter()
+                .any(|(start, end)| statement.line >= *start && statement.line < *end)
+        })
+        .collect();
     let statements = expand_loop_statements(&raw_statements, &unit.named_values);
     let mut graphs: Vec<GraphDraft> = Vec::new();
     let mut graph_vars: HashMap<String, usize> = HashMap::new();
@@ -2049,6 +2361,7 @@ fn parse_graph_drafts(unit: &Unit) -> Vec<GraphDraft> {
                             symbol: Some(lhs.to_owned()),
                             ..source.clone()
                         },
+                        builder: None,
                         nodes: Vec::new(),
                         edges: Vec::new(),
                         conditionals: Vec::new(),
@@ -2103,7 +2416,97 @@ fn parse_graph_drafts(unit: &Unit) -> Vec<GraphDraft> {
             }
         }
     }
+
+    for (lhs, call_name, args) in builder_calls(&statements) {
+        let Some(template) = builder_templates.get(&call_name) else {
+            continue;
+        };
+        let Some(bindings) = bind_builder_arguments(&template.parameters, &args) else {
+            continue;
+        };
+        let body = substitute_parameters(&template.body, &bindings);
+        let mut synthetic = Unit::parse(&unit.path, &body);
+        synthetic.imports = unit.imports.clone();
+        synthetic.named_values = unit.named_values.clone();
+        synthetic.states = unit.states.clone();
+        for mut graph in parse_graph_drafts(&synthetic) {
+            offset_draft_lines(&mut graph, template.body_line as u32);
+            graph.variable = lhs.clone();
+            graph.builder = Some(call_name.clone());
+            graph.constructor.symbol = Some(format!("{call_name}()"));
+            graph.compiled = if template.returns_compiled {
+                vec![lhs.clone()]
+            } else {
+                Vec::new()
+            };
+            for node in &mut graph.nodes {
+                node.inferred = true;
+            }
+            graphs.push(graph);
+        }
+    }
     graphs
+}
+
+fn append_imported_builder_drafts(
+    unit: &Unit,
+    resolver: &mut Resolver<'_>,
+    graphs: &mut Vec<GraphDraft>,
+) {
+    let (local_templates, local_spans) = collect_builder_templates(&unit.lines);
+    let raw: Vec<Statement> = collect_statements(&unit.lines, 0)
+        .into_iter()
+        .filter(|statement| {
+            !local_spans
+                .iter()
+                .any(|(start, end)| statement.line >= *start && statement.line < *end)
+        })
+        .collect();
+    let statements = expand_loop_statements(&raw, &unit.named_values);
+    for (lhs, call_name, args) in builder_calls(&statements) {
+        if local_templates.contains_key(&call_name) {
+            continue;
+        }
+        let resolution = resolver.resolve(unit, &call_name, 0);
+        let (Some(body), Some(source)) = (resolution.body.as_deref(), resolution.source.as_ref())
+        else {
+            continue;
+        };
+        let body_lines: Vec<String> = body.lines().map(str::to_owned).collect();
+        let (templates, _) = collect_builder_templates(&body_lines);
+        let Some(template) = templates
+            .values()
+            .find(|template| find_graph_constructor(&template.body).is_some())
+        else {
+            continue;
+        };
+        let Some(bindings) = bind_builder_arguments(&template.parameters, &args) else {
+            continue;
+        };
+        let substituted = substitute_parameters(&template.body, &bindings);
+        let mut synthetic = Unit::parse(&source.path, &substituted);
+        if let Some(context) = resolver.cache.get(&source.path).cloned() {
+            synthetic.imports = context.imports;
+            synthetic.named_values = context.named_values;
+            synthetic.states = context.states;
+        }
+        let line_offset = source.line + template.body_line as u32;
+        for mut graph in parse_graph_drafts(&synthetic) {
+            offset_draft_lines(&mut graph, line_offset);
+            graph.variable = lhs.clone();
+            graph.builder = Some(call_name.clone());
+            graph.constructor.symbol = Some(format!("{call_name}()"));
+            graph.compiled = if template.returns_compiled {
+                vec![lhs.clone()]
+            } else {
+                Vec::new()
+            };
+            for node in &mut graph.nodes {
+                node.inferred = true;
+            }
+            graphs.push(graph);
+        }
+    }
 }
 
 fn top_level_positions(text: &str) -> Vec<usize> {
@@ -2255,6 +2658,8 @@ fn apply_graph_method(
             graph.nodes.push(NodeDraft {
                 id,
                 callable,
+                subgraph_index: None,
+                inferred: false,
                 source: source.clone(),
             });
         }
@@ -2341,6 +2746,8 @@ fn apply_graph_method(
                 graph.nodes.push(NodeDraft {
                     id: id.clone(),
                     callable,
+                    subgraph_index: None,
+                    inferred: false,
                     source: source.clone(),
                 });
                 sequence.push(id);
@@ -2407,14 +2814,63 @@ fn endpoint_id(expr: &str, imports: &ImportTable) -> String {
     expr.to_owned()
 }
 
+fn link_subgraph_drafts(graphs: &mut [GraphDraft]) {
+    let mut aliases: HashMap<String, Option<usize>> = HashMap::new();
+    for (index, graph) in graphs.iter().enumerate() {
+        for alias in &graph.compiled {
+            aliases
+                .entry(alias.clone())
+                .and_modify(|current| {
+                    if *current != Some(index) {
+                        *current = None;
+                    }
+                })
+                .or_insert(Some(index));
+        }
+    }
+    for (parent_index, parent) in graphs.iter_mut().enumerate() {
+        for node in &mut parent.nodes {
+            let Some(callable) = node.callable.as_deref() else {
+                continue;
+            };
+            let candidate = aliases
+                .get(callable)
+                .copied()
+                .flatten()
+                .or_else(|| aliases.get(&last_name(callable)).copied().flatten());
+            if let Some(child_index) = candidate.filter(|index| *index != parent_index) {
+                node.subgraph_index = Some(child_index);
+                node.callable = None;
+            }
+        }
+    }
+}
+
+fn summarize_coverage(graphs: &[GraphModel]) -> CoverageSummary {
+    let mut coverage = CoverageSummary {
+        graphs: graphs.len(),
+        ..CoverageSummary::default()
+    };
+    for graph in graphs {
+        coverage.resolved_nodes += graph.coverage.resolved_nodes;
+        coverage.inferred_nodes += graph.coverage.inferred_nodes;
+        coverage.unresolved_nodes += graph.coverage.unresolved_nodes;
+        coverage.dynamic_routes += graph.coverage.dynamic_routes;
+        coverage.subgraphs += graph.coverage.subgraphs;
+    }
+    coverage
+}
+
 fn materialize_graph(
     index: usize,
     draft: &GraphDraft,
+    drafts: &[GraphDraft],
     unit: &Unit,
     resolver: &mut Resolver<'_>,
     locale: UiLocale,
 ) -> (GraphModel, Vec<Diagnostic>) {
     let graph_id = format!("graph-{index}");
+    let workflow_id = stable_workflow_id(&draft.constructor.path, &draft.variable);
     let state_name = draft.state_expr.as_deref().and_then(normalize_state_name);
     let state_fields: Vec<StateField> = state_name
         .as_ref()
@@ -2460,6 +2916,31 @@ fn materialize_graph(
             continue;
         }
         let mut notes = Vec::new();
+        if let Some(child_index) = node.subgraph_index {
+            let child = &drafts[child_index];
+            notes.push(tr(
+                locale,
+                "This node expands to another compiled graph.",
+                "该节点可展开为一个已编译的子图。",
+            ));
+            nodes.push(NodeModel {
+                id: node.id.clone(),
+                label: node.id.clone(),
+                callable: None,
+                kind: "subgraph".into(),
+                resolution: "resolved".into(),
+                subgraph: Some(SubgraphRef {
+                    graph_id: format!("graph-{child_index}"),
+                    variable: child.variable.clone(),
+                }),
+                source: Some(node.source.clone()),
+                doc: None,
+                reads: Vec::new(),
+                writes: Vec::new(),
+                notes,
+            });
+            continue;
+        }
         let resolution = match &node.callable {
             Some(callable) => resolver.resolve(unit, callable, 0),
             None => Resolution::unresolved(""),
@@ -2471,11 +2952,57 @@ fn materialize_graph(
         } else {
             "process"
         };
+        let resolution_state = if resolution.source.is_some() {
+            if node.inferred || draft.builder.is_some() {
+                "inferred"
+            } else {
+                "resolved"
+            }
+        } else if resolution.builtin_kind.is_some() {
+            if resolution.builtin_kind.as_deref() == Some("dynamic") {
+                "dynamic"
+            } else {
+                "builtin"
+            }
+        } else {
+            "unresolved"
+        };
         let (reads, writes) = resolution
             .body
             .as_deref()
             .map(|body| state_access(body, &state_fields))
             .unwrap_or_default();
+        if !state_fields.is_empty() {
+            let known_fields: HashSet<&str> = state_fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect();
+            if let Some(body) = resolution.body.as_deref() {
+                for field in state_update_keys(body) {
+                    if known_fields.contains(field.as_str()) {
+                        continue;
+                    }
+                    diagnostics.push(
+                        Diagnostic::warning(
+                            "state_write_unknown",
+                            match locale {
+                                UiLocale::En => format!(
+                                    "Node `{}` may update state key `{field}`, which is not declared in the parsed schema.",
+                                    node.id
+                                ),
+                                UiLocale::Zh => format!(
+                                    "节点 `{}` 可能写入状态键 `{field}`，但已解析的 Schema 中没有声明该字段。",
+                                    node.id
+                                ),
+                            },
+                        )
+                        .possible()
+                        .in_graph(&graph_id)
+                        .on_node(&node.id),
+                    );
+                }
+            }
+        }
         let source = resolution.source.clone().or_else(|| {
             notes.push(tr(
                 locale,
@@ -2509,6 +3036,8 @@ fn materialize_graph(
             label: node.id.clone(),
             callable: (!resolution.display.is_empty()).then_some(resolution.display.clone()),
             kind: kind.into(),
+            resolution: resolution_state.into(),
+            subgraph: None,
             source,
             doc: resolution.doc.clone(),
             reads,
@@ -2715,6 +3244,8 @@ fn materialize_graph(
                 label: tr(locale, "Start", "起点"),
                 callable: None,
                 kind: "entry".into(),
+                resolution: "synthetic".into(),
+                subgraph: None,
                 source: Some(draft.constructor.clone()),
                 doc: None,
                 reads: Vec::new(),
@@ -2729,6 +3260,8 @@ fn materialize_graph(
             label: tr(locale, "End", "终点"),
             callable: None,
             kind: "exit".into(),
+            resolution: "synthetic".into(),
+            subgraph: None,
             source: Some(draft.constructor.clone()),
             doc: None,
             reads: Vec::new(),
@@ -2779,27 +3312,31 @@ fn materialize_graph(
     }
 
     let reached = reachable_from(&nodes, &edges, entry_point.as_deref());
+    let reaches_end = reachable_to(&edges, END_ID);
+    let has_dynamic_routes = nodes.iter().any(|node| node.kind == "dynamic");
     for node in &nodes {
         if matches!(node.id.as_str(), START_ID | END_ID) || node.kind == "dynamic" {
             continue;
         }
         if !reached.contains(&node.id) && entry_point.is_some() {
-            diagnostics.push(
-                Diagnostic::warning(
-                    "unreachable_node",
-                    match locale {
-                        UiLocale::En => format!(
-                            "Node `{}` cannot be reached from the entry point.",
-                            node.label
-                        ),
-                        UiLocale::Zh => {
-                            format!("从入口无法到达节点 `{}`。", node.label)
-                        }
-                    },
-                )
-                .in_graph(&graph_id)
-                .on_node(&node.id),
-            );
+            let mut diagnostic = Diagnostic::warning(
+                "unreachable_node",
+                match locale {
+                    UiLocale::En => format!(
+                        "Node `{}` cannot be reached from the entry point.",
+                        node.label
+                    ),
+                    UiLocale::Zh => {
+                        format!("从入口无法到达节点 `{}`。", node.label)
+                    }
+                },
+            )
+            .in_graph(&graph_id)
+            .on_node(&node.id);
+            if has_dynamic_routes {
+                diagnostic = diagnostic.possible();
+            }
+            diagnostics.push(diagnostic);
         }
         if node.kind == "missing" {
             diagnostics.push(
@@ -2837,24 +3374,73 @@ fn materialize_graph(
                 .on_node(&node.id),
             );
         }
-    }
-    if has_start && has_end && entry_point.is_some() && !reached.contains(END_ID) {
-        diagnostics.push(
-            Diagnostic::warning(
-                "no_terminal_path",
+        if has_end
+            && reached.contains(&node.id)
+            && !reaches_end.contains(&node.id)
+            && !matches!(node.id.as_str(), START_ID | END_ID)
+            && node.kind != "dynamic"
+            && node.kind != "missing"
+            && edges.iter().any(|edge| edge.from == node.id)
+        {
+            let mut diagnostic = Diagnostic::warning(
+                "cannot_reach_end",
                 match locale {
                     UiLocale::En => format!(
-                        "No route from START to END was found in graph `{}`.",
-                        draft.variable
+                        "Node `{}` is reachable from START but has no route to END.",
+                        node.label
                     ),
                     UiLocale::Zh => format!(
-                        "在图谱 `{}` 中没有找到从 START 到 END 的路径。",
-                        draft.variable
+                        "从起点可以到达节点 `{}`，但从该节点无法到达终点。",
+                        node.label
                     ),
                 },
             )
-            .in_graph(&graph_id),
-        );
+            .in_graph(&graph_id)
+            .on_node(&node.id);
+            if has_dynamic_routes {
+                diagnostic = diagnostic.possible();
+            }
+            diagnostics.push(diagnostic);
+        }
+    }
+    for component in closed_loop_components(&nodes, &edges, &reached) {
+        let labels = component.join(", ");
+        let mut diagnostic = Diagnostic::warning(
+            "closed_loop",
+            match locale {
+                UiLocale::En => format!(
+                    "Nodes `{labels}` form a cycle with no declared route to the rest of the graph."
+                ),
+                UiLocale::Zh => {
+                    format!("节点 `{labels}` 形成了回环，但没有已声明的路线离开该回环。")
+                }
+            },
+        )
+        .in_graph(&graph_id);
+        if has_dynamic_routes {
+            diagnostic = diagnostic.possible();
+        }
+        diagnostics.push(diagnostic);
+    }
+    if has_start && has_end && entry_point.is_some() && !reached.contains(END_ID) {
+        let mut diagnostic = Diagnostic::warning(
+            "no_terminal_path",
+            match locale {
+                UiLocale::En => format!(
+                    "No route from START to END was found in graph `{}`.",
+                    draft.variable
+                ),
+                UiLocale::Zh => format!(
+                    "在图谱 `{}` 中没有找到从 START 到 END 的路径。",
+                    draft.variable
+                ),
+            },
+        )
+        .in_graph(&graph_id);
+        if has_dynamic_routes {
+            diagnostic = diagnostic.possible();
+        }
+        diagnostics.push(diagnostic);
     }
 
     if !state_fields.is_empty() && !nodes.is_empty() {
@@ -2890,6 +3476,68 @@ fn materialize_graph(
         }
     }
 
+    let child_graph_ids: Vec<String> = {
+        let mut seen = HashSet::new();
+        draft
+            .nodes
+            .iter()
+            .filter_map(|node| node.subgraph_index)
+            .filter_map(|child| {
+                let id = format!("graph-{child}");
+                seen.insert(id.clone()).then_some(id)
+            })
+            .collect()
+    };
+    let parent_graph_id = drafts
+        .iter()
+        .enumerate()
+        .find(|(parent_index, parent)| {
+            *parent_index != index
+                && parent
+                    .nodes
+                    .iter()
+                    .any(|node| node.subgraph_index == Some(index))
+        })
+        .map(|(parent_index, _)| format!("graph-{parent_index}"));
+    let dynamic_node_ids: HashSet<&str> = nodes
+        .iter()
+        .filter(|node| node.kind == "dynamic")
+        .map(|node| node.id.as_str())
+        .collect();
+    let construction_sites = nodes
+        .iter()
+        .filter_map(|node| node.source.as_ref())
+        .chain(edges.iter().filter_map(|edge| edge.source.as_ref()))
+        .map(|source| (source.path.as_str(), source.line))
+        .chain(std::iter::once((
+            draft.constructor.path.as_str(),
+            draft.constructor.line,
+        )))
+        .collect::<HashSet<_>>()
+        .len();
+    let coverage = GraphCoverage {
+        construction_sites,
+        resolved_nodes: nodes
+            .iter()
+            .filter(|node| node.resolution == "resolved")
+            .count(),
+        inferred_nodes: nodes
+            .iter()
+            .filter(|node| node.resolution == "inferred")
+            .count(),
+        unresolved_nodes: nodes
+            .iter()
+            .filter(|node| node.resolution == "unresolved")
+            .count(),
+        dynamic_routes: edges
+            .iter()
+            .filter(|edge| {
+                edge.kind == "conditional" && dynamic_node_ids.contains(edge.to.as_str())
+            })
+            .count(),
+        subgraphs: child_graph_ids.len(),
+    };
+
     let title = state_name
         .as_ref()
         .map(|state| match locale {
@@ -2904,6 +3552,7 @@ fn materialize_graph(
     (
         GraphModel {
             id: graph_id,
+            workflow_id,
             variable: draft.variable.clone(),
             kind: draft.kind.clone(),
             title,
@@ -2912,6 +3561,11 @@ fn materialize_graph(
             implemented_state,
             entry_point,
             compiled_variables: draft.compiled.clone(),
+            source: draft.constructor.clone(),
+            builder: draft.builder.clone(),
+            parent_graph_id,
+            child_graph_ids,
+            coverage,
             nodes,
             edges,
         },
@@ -2946,6 +3600,12 @@ fn ensure_node_exists(
         label: id.to_owned(),
         callable: None,
         kind: kind.into(),
+        resolution: if kind == "dynamic" {
+            "dynamic".into()
+        } else {
+            "missing".into()
+        },
+        subgraph: None,
         source: Some(source.clone()),
         doc: None,
         reads: Vec::new(),
@@ -3213,6 +3873,53 @@ fn state_access(body: &str, fields: &[StateField]) -> (Vec<String>, Vec<String>)
     (reads, writes)
 }
 
+fn state_update_keys(body: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for marker in ["return {", ".update(", "yield {"] {
+        let mut offset = 0;
+        while let Some(found) = body[offset..].find(marker) {
+            let start = offset + found + marker.len();
+            let segment_end = body[start..]
+                .find(['}', ')'])
+                .map(|index| start + index + 1)
+                .unwrap_or(body.len());
+            let fragment = &body[start..segment_end];
+            let mut chars = fragment.char_indices().peekable();
+            while let Some((index, quote)) = chars.next() {
+                if quote != '\'' && quote != '"' {
+                    continue;
+                }
+                let content_start = index + quote.len_utf8();
+                let mut end = None;
+                while let Some((next_index, next)) = chars.next() {
+                    if next == quote {
+                        end = Some(next_index);
+                        break;
+                    }
+                    if next == '\\' {
+                        chars.next();
+                    }
+                }
+                let Some(end) = end else {
+                    break;
+                };
+                let rest = fragment[end + quote.len_utf8()..].trim_start();
+                if rest.starts_with(':') {
+                    let key = &fragment[content_start..end];
+                    if is_identifier(key) && !keys.iter().any(|existing| existing == key) {
+                        keys.push(key.to_owned());
+                    }
+                }
+            }
+            offset = segment_end.min(body.len());
+            if offset >= body.len() {
+                break;
+            }
+        }
+    }
+    keys
+}
+
 fn reachable_from(
     nodes: &[NodeModel],
     edges: &[EdgeModel],
@@ -3237,6 +3944,97 @@ fn reachable_from(
         }
     }
     reached
+}
+
+fn reachable_to(edges: &[EdgeModel], target: &str) -> HashSet<String> {
+    let mut reached = HashSet::new();
+    let mut queue = VecDeque::new();
+    reached.insert(target.to_owned());
+    queue.push_back(target.to_owned());
+    while let Some(current) = queue.pop_front() {
+        for edge in edges.iter().filter(|edge| edge.to == current) {
+            if reached.insert(edge.from.clone()) {
+                queue.push_back(edge.from.clone());
+            }
+        }
+    }
+    reached
+}
+
+fn reachable_nodes_from(start: &str, edges: &[EdgeModel]) -> HashSet<String> {
+    let mut reached = HashSet::new();
+    let mut queue = VecDeque::new();
+    reached.insert(start.to_owned());
+    queue.push_back(start.to_owned());
+    while let Some(current) = queue.pop_front() {
+        for edge in edges.iter().filter(|edge| edge.from == current) {
+            if reached.insert(edge.to.clone()) {
+                queue.push_back(edge.to.clone());
+            }
+        }
+    }
+    reached
+}
+
+fn closed_loop_components(
+    nodes: &[NodeModel],
+    edges: &[EdgeModel],
+    reached: &HashSet<String>,
+) -> Vec<Vec<String>> {
+    let candidates: Vec<&str> = nodes
+        .iter()
+        .filter(|node| {
+            reached.contains(&node.id)
+                && !matches!(node.id.as_str(), START_ID | END_ID)
+                && matches!(
+                    node.kind.as_str(),
+                    "process" | "router" | "tool" | "agent" | "subgraph"
+                )
+        })
+        .map(|node| node.id.as_str())
+        .collect();
+    let forward: HashMap<&str, HashSet<String>> = candidates
+        .iter()
+        .map(|node| (*node, reachable_nodes_from(node, edges)))
+        .collect();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut loops = Vec::new();
+    for node in &candidates {
+        let node = *node;
+        if !visited.insert(node.to_owned()) {
+            continue;
+        }
+        let from_node = &forward[node];
+        let mut component: Vec<String> = candidates
+            .iter()
+            .filter(|candidate| {
+                from_node.contains(**candidate)
+                    && forward
+                        .get(*candidate)
+                        .is_some_and(|set| set.contains(node))
+            })
+            .map(|candidate| (*candidate).to_owned())
+            .collect();
+        for member in &component {
+            visited.insert(member.clone());
+        }
+        let has_cycle = component.len() > 1
+            || edges
+                .iter()
+                .any(|edge| edge.from == node && edge.to == node);
+        if !has_cycle {
+            continue;
+        }
+        let exits = edges.iter().any(|edge| {
+            component.iter().any(|member| member == &edge.from)
+                && !component.iter().any(|member| member == &edge.to)
+        });
+        if !exits {
+            component.sort();
+            loops.push(component);
+        }
+    }
+    loops
 }
 
 #[cfg(test)]
@@ -3590,7 +4388,10 @@ for name, fn in [("seed", seed), ("revise", revise), ("drop", drop)]:
             .filter(|node| !matches!(node.kind.as_str(), "entry" | "exit"))
             .collect();
         assert_eq!(
-            nodes.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+            nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
             ["seed", "revise", "drop"]
         );
         assert_eq!(
@@ -3601,7 +4402,12 @@ for name, fn in [("seed", seed), ("revise", revise), ("drop", drop)]:
             [Some("seed"), Some("revise"), Some("drop")]
         );
         assert!(nodes.iter().all(|node| node.kind == "process"));
-        assert!(!analysis.diagnostics.iter().any(|d| d.code == "external_callable"));
+        assert!(
+            !analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "external_callable")
+        );
         assert!(!analysis.diagnostics.iter().any(|d| d.code == "empty_graph"));
     }
 
@@ -3684,5 +4490,201 @@ beta.set_finish_point("other")
             ["user_id", "score"]
         );
         assert_eq!(fields[1].default.as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn expands_local_builder_functions_without_leaking_templates() {
+        let text = r#"
+from typing import TypedDict
+from langgraph.graph import END, START, StateGraph
+
+class State(TypedDict):
+    query: str
+
+def intake(state: State):
+    return {"query": state["query"]}
+
+def finish(state: State):
+    return {}
+
+def make_pair(first_name, first_fn, second_name, second_fn):
+    graph = StateGraph(State)
+    graph.add_node(first_name, first_fn)
+    graph.add_node(second_name, second_fn)
+    graph.add_edge(START, first_name)
+    graph.add_edge(first_name, second_name)
+    graph.add_edge(second_name, END)
+    return graph.compile()
+
+brief_app = make_pair("intake", intake, "finish", finish)
+"#;
+        let analysis = analyze_one("/builders.py", text);
+        assert_eq!(analysis.graphs.len(), 1, "{:?}", analysis.diagnostics);
+        let graph = &analysis.graphs[0];
+        assert_eq!(graph.variable, "brief_app");
+        assert_eq!(graph.builder.as_deref(), Some("make_pair"));
+        assert_eq!(graph.compiled_variables, ["brief_app"]);
+        let nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node.kind.as_str(), "entry" | "exit"))
+            .collect();
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["intake", "finish"]
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.callable.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("intake"), Some("finish")]
+        );
+        assert!(nodes.iter().all(|node| node.resolution == "inferred"));
+        assert!(analysis.coverage.inferred_nodes >= 2);
+    }
+
+    #[test]
+    fn expands_imported_builder_functions_with_caller_arguments() {
+        let main = r#"
+from langgraph.graph import END, StateGraph
+from builders import build_flow
+
+def work(state):
+    return state
+
+app = build_flow("work", work)
+"#;
+        let builders = r#"
+from langgraph.graph import END, START, StateGraph
+
+def build_flow(node_name, node_fn):
+    graph = StateGraph(dict)
+    graph.add_node(node_name, node_fn)
+    graph.add_edge(START, node_name)
+    graph.add_edge(node_name, END)
+    return graph.compile()
+"#;
+        let mut read_file =
+            |path: &str| (path == "/workspace/builders.py").then(|| builders.into());
+        let analysis = analyze(
+            SourceDocument {
+                path: "/workspace/main.py".into(),
+                language: "python".into(),
+                version: 1,
+                text: main.into(),
+            },
+            Some("/workspace".into()),
+            &mut read_file,
+        );
+        assert_eq!(analysis.graphs.len(), 1, "{:?}", analysis.diagnostics);
+        let graph = &analysis.graphs[0];
+        assert_eq!(graph.variable, "app");
+        assert_eq!(graph.builder.as_deref(), Some("build_flow"));
+        assert_eq!(graph.compiled_variables, ["app"]);
+        let work = graph.nodes.iter().find(|node| node.id == "work").unwrap();
+        assert_eq!(work.callable.as_deref(), Some("work"));
+        assert_eq!(work.resolution, "inferred");
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.from == "work" && edge.to == END_ID)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn links_compiled_graphs_as_expandable_subgraphs() {
+        let text = r#"
+from langgraph.graph import END, START, StateGraph
+
+def leaf(state):
+    return state
+
+def parent(state):
+    return state
+
+child = StateGraph(dict)
+child.add_node("leaf", leaf)
+child.add_edge(START, "leaf")
+child.add_edge("leaf", END)
+child_app = child.compile()
+
+root = StateGraph(dict)
+root.add_node("child", child_app)
+root.add_node("after", parent)
+root.add_edge(START, "child")
+root.add_edge("child", "after")
+root.add_edge("after", END)
+root_app = root.compile()
+"#;
+        let analysis = analyze_one("/nested.py", text);
+        assert_eq!(analysis.graphs.len(), 2);
+        let child = &analysis.graphs[0];
+        let root = &analysis.graphs[1];
+        let bridge = root.nodes.iter().find(|node| node.id == "child").unwrap();
+        assert_eq!(bridge.kind, "subgraph");
+        assert_eq!(bridge.subgraph.as_ref().unwrap().graph_id, child.id);
+        assert_eq!(bridge.subgraph.as_ref().unwrap().variable, "child");
+        assert_eq!(child.parent_graph_id.as_deref(), Some(root.id.as_str()));
+        assert_eq!(root.child_graph_ids, [child.id.clone()]);
+        assert_eq!(root.coverage.subgraphs, 1);
+        assert_eq!(analysis.coverage.subgraphs, 1);
+    }
+
+    #[test]
+    fn reports_closed_loops_and_possible_unknown_state_writes() {
+        let text = r#"
+from typing import TypedDict
+from langgraph.graph import END, START, StateGraph
+
+class State(TypedDict):
+    query: str
+
+def first(state: State):
+    return {"result": state["query"]}
+
+def second(state: State):
+    return {}
+
+def done(state: State):
+    return {}
+
+graph = StateGraph(State)
+graph.add_node("first", first)
+graph.add_node("second", second)
+graph.add_node("done", done)
+graph.add_edge(START, "first")
+graph.add_edge("first", "second")
+graph.add_edge("second", "first")
+graph.add_edge("done", END)
+"#;
+        let analysis = analyze_one("/diagnostics.py", text);
+        let graph = &analysis.graphs[0];
+        let closed = analysis
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "closed_loop")
+            .expect("closed loop diagnostic");
+        assert_eq!(closed.graph_id.as_deref(), Some(graph.id.as_str()));
+        assert_eq!(closed.certainty, "certain");
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "cannot_reach_end")
+        );
+        let unknown = analysis
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "state_write_unknown")
+            .expect("possible unknown state write");
+        assert_eq!(unknown.certainty, "possible");
+        assert_eq!(unknown.node_id.as_deref(), Some("first"));
     }
 }
