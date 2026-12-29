@@ -1,0 +1,12 @@
+## 0.1.0
+
+- English and Simplified Chinese support across the manifest, documentation, tool-window UI, diagnostics, and node notes, with host-language detection and an in-window language switch.
+- Live discovery of `StateGraph`, `MessageGraph`, and `Graph` workflows in the active Python document.
+- Cross-file resolution for imported node and router functions.
+- State schema extraction for `TypedDict`, `dataclass`, `MessagesState`, Pydantic-style models, `Annotated` reducers, and defaults.
+- Interactive blueprint with drag, pan, zoom, layered auto-layout, search, focus mode, and neighbor highlighting.
+- Conditional branch maps and inferred `Literal[...]` targets.
+- Static route rehearsal with branch selection, step-back, and step-forward.
+- State lens showing node reads and writes for each state field.
+- Structural diagnostics for unreachable nodes, dead ends, missing entries, unknown targets, dynamic branches, and idle state fields.
+- Save the current map as SVG, PNG, or a portable analysis JSON document.

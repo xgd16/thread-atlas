@@ -1,0 +1,27 @@
+[package]
+name = "thread-atlas"
+version = "0.1.0"
+edition = "2024"
+description = "Thread Atlas — a LangGraph workflow explorer for OpenIDEA"
+authors = ["xgd16"]
+repository = "https://github.com/xgd16"
+license = "MIT"
+publish = false
+
+# A plugin is built for wasm32-wasip2, so it is its own workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.63" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,10 @@
+{
+  "Explore LangGraph workflows as an interactive route map, with state lenses, static flow rehearsal, and code navigation.": "将 LangGraph 工作流解析为可交互的流程线路图，支持状态透镜、静态路线演练与代码导航。",
+  "0.1.0 — first release: live LangGraph discovery, route map, state schema lens, branch rehearsal, diagnostics, and SVG/JSON export.": "0.1.0 — 首次发布：实时发现 LangGraph 工作流、路线图、状态 Schema 透镜、分支演练、结构检查与 SVG/JSON 导出。",
+  "Open LangGraph Workflow Map with Thread Atlas": "用 Thread Atlas 查看 LangGraph 工作流图谱",
+  "Refresh Current LangGraph Workflow with Thread Atlas": "用 Thread Atlas 刷新当前 LangGraph 工作流",
+  "LangGraph Map": "LangGraph 图谱",
+  "Inspect the current file's LangGraph workflow map": "查看当前文件的 LangGraph 工作流图谱",
+  "Reads the active Python document, including unsaved edits, to build the live graph map and jump back to node definitions.": "读取当前 Python 文档（包括尚未保存的修改），生成实时图谱并跳回节点定义。",
+  "Searches the open project for imported node and router functions so multi-file LangGraph workflows can be resolved.": "在已打开的项目中查找导入的节点与路由函数，以解析多文件 LangGraph 工作流。"
+}

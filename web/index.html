@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Thread Atlas</title>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar">
+        <div class="brand" aria-label="Thread Atlas — LangGraph workflow explorer" data-i18n-aria-label="app.brandAria">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" role="presentation">
+              <path d="M5 11c5 0 6.5 10 11 10s6-10 11-10" />
+              <path d="M5 21c5 0 6.5-10 11-10s6 10 11 10" />
+              <circle cx="5.5" cy="11" r="2.1" />
+              <circle cx="16" cy="16" r="2.5" />
+              <circle cx="26.5" cy="21" r="2.1" />
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <strong>Thread Atlas</strong>
+            <span id="documentLabel" data-i18n="header.waitingEditor">Waiting for a Python editor</span>
+          </span>
+        </div>
+
+        <div class="workflow-picker">
+          <label for="graphSelect" data-i18n="header.workflow">Workflow</label>
+          <select id="graphSelect" aria-label="Select a workflow" data-i18n-aria-label="header.selectWorkflow"></select>
+        </div>
+
+        <div class="summary-stats" id="summaryStats" aria-live="polite"></div>
+
+        <div class="top-actions">
+          <div class="language-switch" id="languageSwitch" role="group" aria-label="Interface language" data-i18n-aria-label="app.language">
+            <button type="button" data-locale="en" aria-pressed="false">EN</button>
+            <button type="button" data-locale="zh-CN" aria-pressed="false">中文</button>
+          </div>
+          <button
+            class="icon-button"
+            id="refreshButton"
+            type="button"
+            aria-label="Analyze the current file again"
+            title="Analyze the current file again"
+            data-i18n-aria-label="header.refresh"
+            data-i18n-title="header.refresh"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 7v5h-5" />
+              <path d="M18.2 16.2A8 8 0 1 1 19.5 8" />
+            </svg>
+          </button>
+          <div class="export-wrap">
+            <button class="button secondary" id="exportButton" type="button" aria-haspopup="menu" aria-expanded="false">
+              <span data-i18n="header.export">Export</span>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+            </button>
+            <div class="export-menu" id="exportMenu" role="menu" hidden>
+              <button type="button" role="menuitem" data-export="png">
+                <span>PNG</span><small data-i18n="header.exportPngSubtitle">2× canvas</small>
+              </button>
+              <button type="button" role="menuitem" data-export="svg">
+                <span>SVG</span><small data-i18n="header.exportSvgSubtitle">Vector graphic</small>
+              </button>
+              <button type="button" role="menuitem" data-export="json">
+                <span>JSON</span><small data-i18n="header.exportJsonSubtitle">Analysis data</small>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <section class="toolrail" aria-label="Map tools" data-i18n-aria-label="tools.aria">
+        <div class="search-field">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg>
+          <input
+            id="searchInput"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search nodes, functions, or state fields"
+            data-i18n-placeholder="tools.searchPlaceholder"
+          />
+          <kbd id="searchHint">⌘F</kbd>
+          <button
+            id="clearSearchButton"
+            class="search-clear"
+            type="button"
+            aria-label="Clear search"
+            data-i18n-aria-label="tools.clearSearch"
+            hidden
+          >
+            ×
+          </button>
+        </div>
+
+        <div
+          class="kind-filters"
+          id="kindFilters"
+          role="group"
+          aria-label="Filter by node type"
+          data-i18n-aria-label="tools.kindFilters"
+        ></div>
+
+        <div class="rail-actions">
+          <button
+            class="button ghost"
+            id="layoutButton"
+            type="button"
+            title="Recalculate layered layout"
+            data-i18n-title="tools.layoutTitle"
+            data-i18n="tools.layout"
+          >
+            Relayout
+          </button>
+          <button
+            class="button ghost"
+            id="focusButton"
+            type="button"
+            aria-pressed="false"
+            title="Show only the selected node and its neighbors"
+            data-i18n-title="tools.focusTitle"
+            data-i18n="tools.focus"
+          >
+            Focus
+          </button>
+          <button
+            class="button ghost"
+            id="fitButton"
+            type="button"
+            title="Fit all nodes in view"
+            data-i18n-title="tools.fitTitle"
+            data-i18n="tools.fit"
+          >
+            Fit
+          </button>
+        </div>
+      </section>
+
+      <main class="workspace">
+        <section class="map-shell" aria-label="LangGraph map" data-i18n-aria-label="stage.label">
+          <div class="stage" id="stage">
+            <svg
+              id="graphSvg"
+              class="graph-svg"
+              role="application"
+              aria-label="LangGraph route map"
+              data-i18n-aria-label="stage.svgLabel"
+            >
+              <defs>
+                <pattern id="dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+                  <circle cx="1.4" cy="1.4" r="1.1" class="grid-dot" />
+                </pattern>
+                <marker id="arrowDirect" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-direct" />
+                </marker>
+                <marker id="arrowConditional" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-conditional" />
+                </marker>
+                <marker id="arrowVisited" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.4" markerHeight="7.4" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-visited" />
+                </marker>
+                <marker id="arrowLens" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                  <path d="M 1 1.5 L 8.8 5 L 1 8.5 Z" class="arrow-lens" />
+                </marker>
+              </defs>
+              <rect id="gridRect" width="100%" height="100%" fill="url(#dotGrid)" />
+              <g id="viewport">
+                <g id="edgesLayer"></g>
+                <g id="nodesLayer"></g>
+              </g>
+            </svg>
+
+            <div class="stage-legend" aria-hidden="true">
+              <span><i class="legend-line direct"></i><span data-i18n="legend.direct">Direct</span></span>
+              <span><i class="legend-line conditional"></i><span data-i18n="legend.conditional">Conditional</span></span>
+              <span><i class="legend-node router"></i><span data-i18n="legend.router">Router</span></span>
+            </div>
+
+            <div class="stage-note" id="stageNote" hidden></div>
+
+            <div class="zoom-controls" aria-label="Zoom controls" data-i18n-aria-label="zoom.controls">
+              <button type="button" id="zoomOutButton" aria-label="Zoom out" data-i18n-aria-label="zoom.out">−</button>
+              <output id="zoomOutput">100%</output>
+              <button type="button" id="zoomInButton" aria-label="Zoom in" data-i18n-aria-label="zoom.in">+</button>
+            </div>
+
+            <div class="loading-state" id="loadingState" hidden>
+              <div class="loading-skein" aria-hidden="true"><span></span><span></span><span></span></div>
+              <p data-i18n="loading">Reading workflow…</p>
+            </div>
+
+            <div class="empty-state" id="emptyState" hidden>
+              <div class="empty-illustration" aria-hidden="true">
+                <svg viewBox="0 0 260 130">
+                  <path d="M22 82c35-65 73 28 108-20S195 24 238 68" />
+                  <path class="ghost" d="M22 48c35 65 73-28 108 20s65 38 108-6" />
+                  <circle cx="22" cy="82" r="9" />
+                  <circle cx="130" cy="62" r="11" />
+                  <circle cx="238" cy="68" r="9" />
+                </svg>
+              </div>
+              <h2 id="emptyTitle">No LangGraph workflow in this file</h2>
+              <p id="emptyMessage">
+                Open a Python file containing <code>StateGraph</code>, <code>MessageGraph</code>, or
+                <code>Graph</code>. Thread Atlas analyzes the unsaved editor buffer directly.
+              </p>
+              <pre id="emptyExample" aria-label="Example code" data-i18n-aria-label="empty.exampleAria"><code>graph = StateGraph(State)
+graph.add_node("researcher", research)
+graph.add_edge(START, "researcher")
+graph.add_edge("researcher", END)</code></pre>
+            </div>
+
+            <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+          </div>
+
+          <footer class="flight-deck" id="flightDeck">
+            <section class="rehearsal" aria-label="Route rehearsal" data-i18n-aria-label="rehearsal.aria">
+              <div class="deck-heading">
+                <span class="deck-label" data-i18n="rehearsal.label">Route rehearsal</span>
+                <span class="rehearsal-status" id="rehearsalStatus" data-i18n="rehearsal.idle">
+                  Static rehearsal · Python is not executed
+                </span>
+              </div>
+              <div class="rehearsal-controls">
+                <button
+                  class="button ghost compact"
+                  id="rehearsalBackButton"
+                  type="button"
+                  title="Go back one step"
+                  data-i18n-title="rehearsal.backTitle"
+                  data-i18n="rehearsal.back"
+                >
+                  ← Back
+                </button>
+                <button
+                  class="button primary compact"
+                  id="rehearsalStepButton"
+                  type="button"
+                  title="Start or advance one step"
+                  data-i18n-title="rehearsal.stepTitle"
+                  data-i18n="rehearsal.stepIdle"
+                >
+                  Start →
+                </button>
+                <button
+                  class="button ghost compact"
+                  id="rehearsalResetButton"
+                  type="button"
+                  title="Return to the entry point"
+                  data-i18n-title="rehearsal.resetTitle"
+                  data-i18n="rehearsal.reset"
+                >
+                  Reset
+                </button>
+              </div>
+              <div class="route-options" id="rehearsalOptions" aria-live="polite"></div>
+              <ol class="route-trail" id="rehearsalTrail" aria-label="Visited route" data-i18n-aria-label="rehearsal.trailAria"></ol>
+            </section>
+
+            <section class="health-summary" aria-label="Structural check summary" data-i18n-aria-label="health.aria">
+              <button type="button" class="health-button" id="healthButton">
+                <span class="health-pulse" id="healthPulse"></span>
+                <span>
+                  <strong id="healthTitle" data-i18n="health.defaultTitle">Structurally clear</strong>
+                  <small id="healthSubtitle" data-i18n="health.defaultSubtitle">Open Checks for details</small>
+                </span>
+              </button>
+            </section>
+          </footer>
+        </section>
+
+        <aside class="inspector" aria-label="Details panel" data-i18n-aria-label="inspector.aria">
+          <div class="inspector-tabs" role="tablist" aria-label="Detail tabs" data-i18n-aria-label="inspector.tabsAria">
+            <button id="tabFocus" type="button" role="tab" aria-selected="true" aria-controls="focusPanel">
+              <span data-i18n="tabs.focus">Focus</span>
+            </button>
+            <button id="tabState" type="button" role="tab" aria-selected="false" aria-controls="statePanel">
+              <span data-i18n="tabs.state">State</span>
+              <span class="tab-count" id="stateCount">0</span>
+            </button>
+            <button id="tabHealth" type="button" role="tab" aria-selected="false" aria-controls="healthPanel">
+              <span data-i18n="tabs.health">Checks</span>
+              <span class="tab-count" id="healthCount">0</span>
+            </button>
+          </div>
+          <div class="tab-panel" id="focusPanel" role="tabpanel" aria-labelledby="tabFocus"></div>
+          <div class="tab-panel" id="statePanel" role="tabpanel" aria-labelledby="tabState" hidden></div>
+          <div class="tab-panel" id="healthPanel" role="tabpanel" aria-labelledby="tabHealth" hidden></div>
+        </aside>
+      </main>
+    </div>
+
+    <script src="./i18n.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>
