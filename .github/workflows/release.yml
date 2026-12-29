@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要补打包的已存在 tag（如 v0.1.1）"
+        description: "要补打包的已存在 tag（如 v0.1.2）"
         required: true
         type: string
 

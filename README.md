@@ -15,6 +15,7 @@ Thread Atlas 是一个面向 [OpenIDEA](https://github.com/l0ng-ai/openidea) 的
 - **跨文件解析**：沿 `from workers import node_fn` 等导入关系读取项目内 Python 文件，定位真正的节点与路由函数。
 - **图谱类型**：支持 `StateGraph`、`MessageGraph` 和 `Graph`。
 - **构图 API**：识别 `add_node`、`add_edge`、`add_conditional_edges`、`set_entry_point`、`set_finish_point`、`add_sequence` 和 `compile`。
+- **循环批量构图**：展开遍历字面量列表、元组或字典 `.items()`（以及 `enumerate`）的 `for` 循环，将循环体内的 `add_node` / `add_edge` 识别为独立节点和边。
 - **条件分支**：支持 `path_map` 字典、目标列表、`Send`/`Command(goto=...)`，也可以从 `Literal[...]` 返回类型或 `return "node"` 推断目标。
 - **状态 Schema**：解析 `TypedDict`、`dataclass`、`MessagesState` 和 Pydantic 风格模型，包括继承、默认值、`Annotated[type, reducer]`。
 - **状态读写分析**：对解析到的节点函数执行轻量的静态访问分析，识别 `state["field"]`、`state.get("field")`、`state.field` 以及返回值/更新字典中的字段。
@@ -89,7 +90,7 @@ openidea-plugin link
 在 OpenIDEA 的 **设置 › 插件** 齿轮菜单中选择 **从磁盘安装插件…**，选择本目录即可。也可以先打包：
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.1.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.2.oiplugin
 ```
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
@@ -102,7 +103,7 @@ openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.1.oiplugin
 
 1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
 2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
-3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.1`）；
+3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.1.2`）；
 4. 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥为插件包签名（写入 `SIGNATURE.json`）；
 5. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
 
@@ -235,6 +236,17 @@ class Draft:
 
 `class State(MessagesState)` 和 `MessageGraph()` 会带内建的 `messages` 字段与 `add_messages` reducer。
 
+### 循环批量添加节点与边
+
+解析器会展开遍历字面量集合的 `for` 循环，把循环体中的构图调用还原为逐个节点与边：
+
+```python
+for name, fn in [("seed", seed), ("revise", revise), ("drop", drop)]:
+    b.add_node(name, fn)
+```
+
+也支持元组列表、集合、`{"seed": seed, "revise": revise}.items()`、`enumerate(...)`，以及循环内调用 `add_edge(source, target)` 或 `add_conditional_edges`。模块顶层定义的常量列表或字典也会被解析。
+
 ### 多文件解析
 
 ```python
@@ -316,6 +328,7 @@ openidea-plugin check
 - `MessageGraph`、`set_entry_point`、`set_finish_point`；
 - `dataclass` + `add_sequence`；
 - 多文件 import 解析与源码位置；
+- 字面量 `for` 循环展开（节点、边与字典 `.items()`）；
 - 中英文界面、节点说明、诊断消息与宿主语言切换；
 - MockHost 下的视图消息分析与项目文件跳转边界。
 
@@ -336,7 +349,7 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.1.1.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.1.2.oiplugin
    ```
 
 3. **自动发布**：发布 `v<version>` 的 GitHub Release 后，`.github/workflows/release.yml` 会自动构建、使用 `OPENIDEA_SIGNING_KEY` 签名，并上传 `xgd16.thread-atlas-<version>.oiplugin` 与 `SHA256SUMS`。
@@ -346,8 +359,8 @@ cargo run --example dump_analysis -- samples/multi_file/main.py samples/multi_fi
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.1.1"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.1/xgd16.thread-atlas-0.1.1.oiplugin"
+   version = "0.1.2"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.2/xgd16.thread-atlas-0.1.2.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 

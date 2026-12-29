@@ -1679,8 +1679,346 @@ struct ConditionalDraft {
     source: SourceRef,
 }
 
+#[derive(Clone, Debug)]
+struct ForLoopHeader {
+    targets: Vec<String>,
+    iterable: String,
+}
+
+fn parse_for_header(text: &str) -> Option<ForLoopHeader> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix("for")?;
+    if !rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+        return None;
+    }
+    let body = rest.trim_start().trim_end();
+    let body = body.strip_suffix(':')?.trim_end();
+    let mut in_pos = None;
+    scan_top_level(body, |idx, c| {
+        if in_pos.is_some() || c != 'i' || !body[idx..].starts_with("in") {
+            return;
+        }
+        let before = body[..idx].chars().next_back();
+        let after = body[idx + 2..].chars().next();
+        if before.is_some_and(|c| c.is_whitespace()) && after.is_some_and(|c| c.is_whitespace()) {
+            in_pos = Some(idx);
+        }
+    });
+    let in_pos = in_pos?;
+    let mut target_text = body[..in_pos].trim();
+    if is_wrapped(target_text, '(', ')') || is_wrapped(target_text, '[', ']') {
+        target_text = &target_text[1..target_text.len() - 1];
+    }
+    let targets: Vec<String> = split_top_level(target_text, ',')
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect();
+    if targets.is_empty() || !targets.iter().all(|target| is_identifier(target)) {
+        return None;
+    }
+    let iterable = body[in_pos + 2..].trim().to_owned();
+    if iterable.is_empty() {
+        return None;
+    }
+    Some(ForLoopHeader { targets, iterable })
+}
+
+fn strip_call<'a>(expr: &'a str, name: &str) -> Option<&'a str> {
+    let rest = expr.trim().strip_prefix(name)?.trim_start();
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let close = find_matching_paren(rest, 0)?;
+    (close == rest.len() - 1).then(|| &rest[1..close])
+}
+
+fn parse_loop_iterable(
+    targets: &[String],
+    expr: &str,
+    named_values: &HashMap<String, String>,
+) -> Option<Vec<Vec<String>>> {
+    let arity = targets.len();
+    if arity == 0 {
+        return None;
+    }
+    let mut expr = expr.trim();
+    for _ in 0..8 {
+        if !is_identifier(expr) {
+            break;
+        }
+        let next = named_values.get(expr)?.trim();
+        if next == expr {
+            break;
+        }
+        expr = next;
+    }
+
+    for (suffix, mode) in [(".items()", 0u8), (".keys()", 1), (".values()", 2)] {
+        let Some(base) = expr.strip_suffix(suffix) else {
+            continue;
+        };
+        let mut base = base.trim();
+        for _ in 0..8 {
+            if !is_identifier(base) {
+                break;
+            }
+            let Some(next) = named_values.get(base) else {
+                return None;
+            };
+            base = next.trim();
+        }
+        if !is_wrapped(base, '{', '}') {
+            return None;
+        }
+        let inner = &base[1..base.len() - 1];
+        let mut rows = Vec::new();
+        for entry in split_top_level(inner, ',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (key, value) = split_once_top_level(entry, ':')?;
+            let row = match mode {
+                0 if arity == 1 => vec![entry.to_owned()],
+                0 if arity == 2 => vec![key.trim().to_owned(), value.trim().to_owned()],
+                1 if arity == 1 => vec![key.trim().to_owned()],
+                2 if arity == 1 => vec![value.trim().to_owned()],
+                _ => return None,
+            };
+            rows.push(row);
+        }
+        return Some(rows);
+    }
+
+    if let Some(inner) = strip_call(expr, "enumerate") {
+        if arity != 2 {
+            return None;
+        }
+        let args = split_top_level(inner, ',');
+        let sequence = args.first()?.trim();
+        let start = args
+            .get(1)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let inner_rows = parse_loop_iterable(&["__item__".to_owned()], sequence, named_values)?;
+        let mut rows = Vec::new();
+        for (index, row) in inner_rows.into_iter().enumerate() {
+            rows.push(vec![
+                (start + index as i64).to_string(),
+                row.into_iter().next()?,
+            ]);
+        }
+        return Some(rows);
+    }
+
+    let items: Vec<String>;
+    if is_wrapped(expr, '{', '}') {
+        if arity != 1 {
+            return None;
+        }
+        let inner = &expr[1..expr.len() - 1];
+        let mut rows = Vec::new();
+        for entry in split_top_level(inner, ',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let key = split_once_top_level(entry, ':')
+                .map(|(key, _)| key.trim().to_owned())
+                .unwrap_or_else(|| entry.to_owned());
+            rows.push(vec![key]);
+        }
+        return Some(rows);
+    } else if is_wrapped(expr, '[', ']') || is_wrapped(expr, '(', ')') {
+        items = split_top_level(&expr[1..expr.len() - 1], ',')
+            .into_iter()
+            .filter(|item| !item.trim().is_empty())
+            .collect();
+    } else {
+        let parts = split_top_level(expr, ',');
+        if parts.len() <= 1 {
+            return None;
+        }
+        items = parts;
+    }
+
+    let mut rows = Vec::new();
+    for item in items {
+        let item = item.trim();
+        if item.is_empty() {
+            return None;
+        }
+        if arity == 1 {
+            rows.push(vec![item.to_owned()]);
+            continue;
+        }
+        let inner = if is_wrapped(item, '(', ')') || is_wrapped(item, '[', ']') {
+            &item[1..item.len() - 1]
+        } else {
+            item
+        };
+        let parts: Vec<String> = split_top_level(inner, ',')
+            .into_iter()
+            .map(|part| part.trim().to_owned())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.len() != arity {
+            return None;
+        }
+        rows.push(parts);
+    }
+    Some(rows)
+}
+
+fn substitute_identifiers(text: &str, env: &HashMap<String, String>) -> String {
+    if env.is_empty() {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut quote: Option<(char, bool)> = None;
+    let mut escaped = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some((q, triple)) = quote {
+            out.push(c);
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if c == '\\' {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if triple {
+                if c == q && i + 2 < chars.len() && chars[i + 1] == q && chars[i + 2] == q {
+                    out.push(q);
+                    out.push(q);
+                    quote = None;
+                    i += 3;
+                    continue;
+                }
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            let triple = i + 2 < chars.len() && chars[i + 1] == c && chars[i + 2] == c;
+            out.push(c);
+            if triple {
+                out.push(c);
+                out.push(c);
+                quote = Some((c, true));
+                i += 3;
+            } else {
+                quote = Some((c, false));
+                i += 1;
+            }
+            continue;
+        }
+        if c == '_' || c.is_alphabetic() {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (chars[i] == '_' || chars[i].is_alphanumeric()) {
+                i += 1;
+            }
+            let token: String = chars[start..i].iter().collect();
+            let previous = out.chars().rev().find(|ch| !ch.is_whitespace());
+            let next_is_quote = i < chars.len() && matches!(chars[i], '\'' | '"');
+            let is_string_prefix = next_is_quote
+                && token
+                    .chars()
+                    .all(|ch| matches!(ch, 'r' | 'R' | 'u' | 'U' | 'b' | 'B' | 'f' | 'F'));
+            if previous != Some('.') && !is_string_prefix {
+                if let Some(value) = env.get(&token) {
+                    out.push_str(value);
+                    continue;
+                }
+            }
+            out.push_str(&token);
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn expand_loop_statements(
+    statements: &[Statement],
+    named_values: &HashMap<String, String>,
+) -> Vec<Statement> {
+    expand_loop_statements_with_env(statements, &HashMap::new(), named_values, 0)
+}
+
+fn expand_loop_statements_with_env(
+    statements: &[Statement],
+    env: &HashMap<String, String>,
+    named_values: &HashMap<String, String>,
+    depth: usize,
+) -> Vec<Statement> {
+    if depth > 16 {
+        return statements.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < statements.len() {
+        let statement = &statements[i];
+        let text = substitute_identifiers(&statement.text, env);
+        let Some(header) = parse_for_header(&text) else {
+            out.push(Statement {
+                text,
+                line: statement.line,
+                indent: statement.indent,
+            });
+            i += 1;
+            continue;
+        };
+        let mut end = i + 1;
+        while end < statements.len() && statements[end].indent > statement.indent {
+            end += 1;
+        }
+        let block = &statements[i + 1..end];
+        if let Some(rows) = parse_loop_iterable(&header.targets, &header.iterable, named_values) {
+            for row in rows {
+                let mut child = env.clone();
+                for (target, value) in header.targets.iter().zip(row) {
+                    child.insert(target.clone(), value);
+                }
+                out.extend(expand_loop_statements_with_env(
+                    block,
+                    &child,
+                    named_values,
+                    depth + 1,
+                ));
+            }
+        } else {
+            out.push(Statement {
+                text,
+                line: statement.line,
+                indent: statement.indent,
+            });
+            out.extend(expand_loop_statements_with_env(
+                block,
+                env,
+                named_values,
+                depth + 1,
+            ));
+        }
+        i = end;
+    }
+    out
+}
+
 fn parse_graph_drafts(unit: &Unit) -> Vec<GraphDraft> {
-    let statements = collect_statements(&unit.lines, 0);
+    let raw_statements = collect_statements(&unit.lines, 0);
+    let statements = expand_loop_statements(&raw_statements, &unit.named_values);
     let mut graphs: Vec<GraphDraft> = Vec::new();
     let mut graph_vars: HashMap<String, usize> = HashMap::new();
 
@@ -3217,6 +3555,98 @@ flow.set_finish_point("echo")
                 .iter()
                 .any(|edge| edge.from == "echo" && edge.to == END_ID)
         );
+    }
+
+    #[test]
+    fn expands_literal_node_loops() {
+        let text = r#"
+from typing import Annotated, TypedDict
+from langgraph.graph import StateGraph
+from langgraph.graph.message import add_messages
+
+class State(TypedDict):
+    messages: Annotated[list, add_messages]
+
+def seed(state: State):
+    return {"messages": []}
+
+def revise(state: State):
+    return {"messages": []}
+
+def drop(state: State):
+    return {"messages": []}
+
+b = StateGraph(state_schema=State)
+
+for name, fn in [("seed", seed), ("revise", revise), ("drop", drop)]:
+    b.add_node(name, fn)
+"#;
+        let analysis = analyze_one("/loop_nodes.py", text);
+        assert_eq!(analysis.graphs.len(), 1);
+        let graph = &analysis.graphs[0];
+        let nodes: Vec<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node.kind.as_str(), "entry" | "exit"))
+            .collect();
+        assert_eq!(
+            nodes.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+            ["seed", "revise", "drop"]
+        );
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.callable.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("seed"), Some("revise"), Some("drop")]
+        );
+        assert!(nodes.iter().all(|node| node.kind == "process"));
+        assert!(!analysis.diagnostics.iter().any(|d| d.code == "external_callable"));
+        assert!(!analysis.diagnostics.iter().any(|d| d.code == "empty_graph"));
+    }
+
+    #[test]
+    fn expands_literal_loops_for_edges_and_mapping_items() {
+        let text = r#"
+from langgraph.graph import END, START, StateGraph
+
+def a(state):
+    return {}
+
+def b(state):
+    return {}
+
+MAPPING = {"alpha": a, "beta": b}
+graph = StateGraph(dict)
+for name, fn in MAPPING.items():
+    graph.add_node(name, fn)
+graph.add_edge(START, "alpha")
+for source, target in [("alpha", "beta"), ("beta", END)]:
+    graph.add_edge(source, target)
+"#;
+        let analysis = analyze_one("/loop_edges.py", text);
+        assert_eq!(analysis.graphs.len(), 1);
+        let graph = &analysis.graphs[0];
+        let ids: Vec<_> = graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .filter(|id| !matches!(*id, START_ID | END_ID))
+            .collect();
+        assert_eq!(ids, ["alpha", "beta"]);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "alpha" && edge.to == "beta")
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.from == "beta" && edge.to == END_ID)
+        );
+        assert_eq!(graph.entry_point.as_deref(), Some("alpha"));
     }
 
     #[test]

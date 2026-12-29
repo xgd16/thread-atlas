@@ -15,6 +15,7 @@ Thread Atlas is a LangGraph workflow explorer for [OpenIDEA](https://github.com/
 - **Cross-file resolution**: Follows imports such as `from workers import node_fn` to locate real node and router functions.
 - **Graph types**: Supports `StateGraph`, `MessageGraph`, and `Graph`.
 - **Construction APIs**: Recognizes `add_node`, `add_edge`, `add_conditional_edges`, `set_entry_point`, `set_finish_point`, `add_sequence`, and `compile`.
+- **Loop-based graph construction**: Expands `for` loops over literal lists, tuples, or mapping `.items()` (and `enumerate`) so `add_node` / `add_edge` calls in the loop body become individual nodes and edges.
 - **Conditional branches**: Supports `path_map` dictionaries, target lists, `Send` / `Command(goto=...)`, and inferred targets from `Literal[...]` return types or `return "node"` statements.
 - **State schemas**: Parses `TypedDict`, `dataclass`, `MessagesState`, and Pydantic-style models, including inheritance, defaults, and `Annotated[type, reducer]`.
 - **Static state access analysis**: Detects `state["field"]`, `state.get("field")`, `state.field`, and fields in returned update dictionaries.
@@ -89,7 +90,7 @@ After each change, run `openidea-plugin build` and reload the plugin from disk.
 In OpenIDEA, open **Settings › Plugins**, use the gear menu, choose **Install Plugin from Disk…**, and select this directory. You can also pack it first:
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.1.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.1.2.oiplugin
 ```
 
 Build artifacts under `dist/` (`plugin.wasm`, `.oiplugin` packages) are not committed and are ignored by `.gitignore`.
@@ -102,7 +103,7 @@ The repository ships [`.github/workflows/release.yml`](.github/workflows/release
 
 1. checks out the release tag and installs the Rust toolchain plus `openidea-plugin 0.1.63`;
 2. runs `cargo test`, `node --check`, `openidea-plugin build`, and `openidea-plugin check`;
-3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.1`);
+3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.1.2`);
 4. signs the package with the publisher key stored in the repository's `OPENIDEA_SIGNING_KEY` secret (recorded in `SIGNATURE.json`);
 5. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
 
@@ -235,6 +236,17 @@ class Draft:
 
 `class State(MessagesState)` and `MessageGraph()` include the built-in `messages` field and `add_messages` reducer.
 
+### Loop-based node and edge registration
+
+The parser expands `for` loops over literal collections so graph calls in the loop body become individual nodes and edges:
+
+```python
+for name, fn in [("seed", seed), ("revise", revise), ("drop", drop)]:
+    b.add_node(name, fn)
+```
+
+Tuples, sets, `{"seed": seed, "revise": revise}.items()`, `enumerate(...)`, and `add_edge(source, target)` / `add_conditional_edges` calls inside the loop are supported as well. Constant lists or dicts defined at module level are also resolved.
+
 ### Multi-file resolution
 
 ```python
@@ -316,6 +328,7 @@ Coverage includes:
 - `MessageGraph`, `set_entry_point`, and `set_finish_point`;
 - `dataclass` + `add_sequence`;
 - multi-file import resolution and source locations;
+- literal `for` loop expansion (nodes, edges, and mapping `.items()`);
 - English and Chinese UI, node notes, diagnostics, and host-language switching;
 - MockHost view messages and project file navigation boundaries.
 
@@ -336,7 +349,7 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.1.1.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.1.2.oiplugin
    ```
 
 3. **Automated release**: publishing a GitHub Release for a `v<version>` tag triggers `.github/workflows/release.yml`, which builds, signs with `OPENIDEA_SIGNING_KEY`, and uploads `xgd16.thread-atlas-<version>.oiplugin` plus `SHA256SUMS`.
@@ -346,8 +359,8 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.1.1"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.1/xgd16.thread-atlas-0.1.1.oiplugin"
+   version = "0.1.2"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.1.2/xgd16.thread-atlas-0.1.2.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 

@@ -1,3 +1,7 @@
+## 0.1.2
+
+- Expand literal `for` loops over lists, tuples, `enumerate(...)`, and mapping `.items()` into individual `add_node` / `add_edge` calls, so `for name, fn in [("seed", seed), ...]: graph.add_node(name, fn)` produces one node per entry.
+
 ## 0.1.1
 
 - Escape source filenames in the diagnostics panel so a crafted file name is rendered as literal text instead of markup.
