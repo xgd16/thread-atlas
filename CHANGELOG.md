@@ -1,3 +1,11 @@
+## 0.3.0
+
+- Add state-aware reachability checks for integer counters: infer literal initial state and defaults, propagate simple node updates, and report conditional branches whose guards can never be satisfied by any reachable value.
+- Parse only top-level keys from returned, yielded, and `.update(...)` mappings so nested message dictionaries no longer appear as unknown state writes.
+- Split the parser into responsibility-focused modules for Python syntax/schema parsing, resolution, graph construction, state analysis, diagnostics, and tests.
+- Render node-scoped diagnostics directly on graph cards with calm severity rails, compact finding-and-reason labels, full node details, and matching SVG/PNG exports.
+- Rework graph layout and edge routing with crossing-reduced layers, distributed node ports, dedicated lanes for skip and return edges, and collision-aware labels so converging routes stay readable.
+
 ## 0.2.0
 
 - Add a pinned workflow mode so jumping to source or focusing another editor does not replace the graph being inspected.

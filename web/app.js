@@ -32,6 +32,27 @@
     subgraph: "var(--ta-cyan)",
     "entry-exit": "var(--ta-rose)",
   };
+  const DIAGNOSTIC_LABEL_KEYS = {
+    unreachable_branch: "diagnostic.unreachableBranch",
+    unreachable_node: "diagnostic.unreachableNode",
+    dead_end: "diagnostic.deadEnd",
+    cannot_reach_end: "diagnostic.cannotReachEnd",
+    unknown_target: "diagnostic.unknownTarget",
+    state_write_unknown: "diagnostic.stateWriteUnknown",
+    external_callable: "diagnostic.externalCallable",
+    dynamic_branch: "diagnostic.dynamicBranch",
+  };
+  const DIAGNOSTIC_REASON_KEYS = {
+    unreachable_branch: "diagnostic.unreachableBranchReason",
+    unreachable_node: "diagnostic.unreachableNodeReason",
+    dead_end: "diagnostic.deadEndReason",
+    cannot_reach_end: "diagnostic.cannotReachEndReason",
+    unknown_target: "diagnostic.unknownTargetReason",
+    state_write_unknown: "diagnostic.stateWriteUnknownReason",
+    external_callable: "diagnostic.externalCallableReason",
+    dynamic_branch: "diagnostic.dynamicBranchReason",
+  };
+  const ISSUE_SEVERITIES = new Set(["error", "warning"]);
 
   const $ = (id) => document.getElementById(id);
   const refs = {
@@ -121,6 +142,9 @@
     layoutSignature: "",
     graphStructureSignature: "",
     layoutDirection: "vertical",
+    layoutMeta: null,
+    edgeGeometries: new Map(),
+    contentBounds: null,
     backEdges: new Set(),
     rehearsal: {
       active: false,
@@ -236,10 +260,12 @@
     );
   }
 
-  function nodeSize(node) {
-    if (node.kind === "entry" || node.kind === "exit") return { w: 132, h: 54 };
-    if (node.kind === "dynamic" || node.kind === "missing") return { w: 180, h: 66 };
-    return { w: 198, h: 78 };
+  function baseNodeSize(node) {
+    return node.kind === "entry" || node.kind === "exit"
+      ? { w: 132, h: 54 }
+      : node.kind === "dynamic" || node.kind === "missing"
+        ? { w: 180, h: 66 }
+        : { w: 198, h: 78 };
   }
 
   function getGraphDiagnostics(graph = currentGraph()) {
@@ -249,6 +275,72 @@
       .filter((item) => item.graphId === graph.id || !item.graphId)
       .slice()
       .sort((a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9));
+  }
+
+  function diagnosticLabel(item) {
+    const key = DIAGNOSTIC_LABEL_KEYS[item?.code];
+    return key ? t(key) : String(item?.code || "").replaceAll("_", " ");
+  }
+
+  function diagnosticReason(item) {
+    const key = DIAGNOSTIC_REASON_KEYS[item?.code];
+    return key ? t(key) : String(item?.message || item?.code || "");
+  }
+
+  function nodeDiagnosticMap(graph, { includeInfo = false } = {}) {
+    const result = new Map((graph?.nodes || []).map((node) => [node.id, []]));
+    if (!graph) return result;
+    const edges = new Map((graph.edges || []).map((edge) => [edge.id, edge]));
+    for (const item of getGraphDiagnostics(graph)) {
+      if (!includeInfo && !ISSUE_SEVERITIES.has(item.severity)) continue;
+      const nodeIds = new Set();
+      if (item.nodeId) nodeIds.add(item.nodeId);
+      for (const nodeId of item.relatedNodeIds || []) nodeIds.add(nodeId);
+      if (!nodeIds.size && item.edgeId) {
+        const edge = edges.get(item.edgeId);
+        if (edge?.from) nodeIds.add(edge.from);
+      }
+      for (const nodeId of nodeIds) {
+        if (result.has(nodeId)) result.get(nodeId).push(item);
+      }
+    }
+    return result;
+  }
+
+  function displayWidthUnits(value) {
+    let units = 0;
+    for (const character of String(value ?? "")) {
+      if (/\s/.test(character)) {
+        units += 0.34;
+      } else if (
+        /[\u2e80-\u9fff\u3000-\u303f\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(
+          character,
+        )
+      ) {
+        units += 1;
+      } else if (/[A-Z0-9]/.test(character)) {
+        units += 0.62;
+      } else {
+        units += 0.52;
+      }
+    }
+    return units;
+  }
+
+  function fitSvgText(value, maxUnits) {
+    const text = String(value ?? "").replace(/\s+/g, " ").trim();
+    if (!text || maxUnits < 1.5) return "";
+    if (displayWidthUnits(text) <= maxUnits) return text;
+    const limit = Math.max(0.5, maxUnits - 0.72);
+    let result = "";
+    let units = 0;
+    for (const character of text) {
+      const nextUnits = displayWidthUnits(character);
+      if (units + nextUnits > limit) break;
+      result += character;
+      units += nextUnits;
+    }
+    return `${result.trimEnd()}…`;
   }
 
   function outgoingEdges(graph, nodeId) {
@@ -464,155 +556,451 @@
     });
   }
 
+  // Break cycles deterministically by SCC and entry distance so layout and
+  // routing always agree on which direction an edge should flow.
   function findBackEdges(graph) {
-    const adjacency = new Map(graph.nodes.map((node) => [node.id, []]));
+    const ids = graph.nodes.map((node) => node.id);
+    const nodeOrder = new Map(ids.map((id, index) => [id, index]));
+    const adjacency = new Map(ids.map((id) => [id, []]));
     for (const edge of graph.edges) {
-      if (!adjacency.has(edge.from)) adjacency.set(edge.from, []);
-      adjacency.get(edge.from).push(edge);
+      if (!adjacency.has(edge.from) || !adjacency.has(edge.to)) continue;
+      if (edge.from !== edge.to) adjacency.get(edge.from).push(edge.to);
     }
-    const color = new Map();
-    const back = new Set();
-    const visit = (id) => {
-      color.set(id, 1);
-      for (const edge of adjacency.get(id) || []) {
-        const targetColor = color.get(edge.to) || 0;
-        if (targetColor === 1) {
-          back.add(edge.id);
-        } else if (targetColor === 0) {
-          visit(edge.to);
+
+    let nextIndex = 0;
+    let componentCount = 0;
+    const indices = new Map();
+    const lowLink = new Map();
+    const stack = [];
+    const onStack = new Set();
+    const component = new Map();
+    const strongConnect = (id) => {
+      indices.set(id, nextIndex);
+      lowLink.set(id, nextIndex);
+      nextIndex += 1;
+      stack.push(id);
+      onStack.add(id);
+      for (const target of adjacency.get(id) || []) {
+        if (!indices.has(target)) {
+          strongConnect(target);
+          lowLink.set(id, Math.min(lowLink.get(id), lowLink.get(target)));
+        } else if (onStack.has(target)) {
+          lowLink.set(id, Math.min(lowLink.get(id), indices.get(target)));
         }
       }
-      color.set(id, 2);
+      if (lowLink.get(id) === indices.get(id)) {
+        while (stack.length) {
+          const member = stack.pop();
+          onStack.delete(member);
+          component.set(member, componentCount);
+          if (member === id) break;
+        }
+        componentCount += 1;
+      }
     };
+    for (const id of ids) {
+      if (!indices.has(id)) strongConnect(id);
+    }
+
+    const depth = new Map();
+    const queue = [];
     for (const node of graph.nodes) {
-      if (!color.get(node.id)) visit(node.id);
+      if (node.kind === "entry") {
+        depth.set(node.id, 0);
+        queue.push(node.id);
+      }
+    }
+    if (!queue.length) {
+      const indegree = new Map(ids.map((id) => [id, 0]));
+      for (const edge of graph.edges) {
+        if (edge.from !== edge.to && indegree.has(edge.to)) {
+          indegree.set(edge.to, (indegree.get(edge.to) || 0) + 1);
+        }
+      }
+      for (const id of ids) {
+        if ((indegree.get(id) || 0) === 0) {
+          depth.set(id, 0);
+          queue.push(id);
+        }
+      }
+    }
+    if (!queue.length && ids.length) {
+      depth.set(ids[0], 0);
+      queue.push(ids[0]);
+    }
+    while (queue.length) {
+      const id = queue.shift();
+      const nextDepth = (depth.get(id) || 0) + 1;
+      for (const target of adjacency.get(id) || []) {
+        if (!depth.has(target)) {
+          depth.set(target, nextDepth);
+          queue.push(target);
+        }
+      }
+    }
+
+    const componentMembers = new Map();
+    for (const id of ids) {
+      const comp = component.get(id);
+      if (!componentMembers.has(comp)) componentMembers.set(comp, []);
+      componentMembers.get(comp).push(id);
+    }
+    const orderInComponent = new Map();
+    for (const members of componentMembers.values()) {
+      members.sort((left, right) => {
+        const leftDepth = depth.has(left) ? depth.get(left) : Number.POSITIVE_INFINITY;
+        const rightDepth = depth.has(right) ? depth.get(right) : Number.POSITIVE_INFINITY;
+        return leftDepth - rightDepth || nodeOrder.get(left) - nodeOrder.get(right);
+      });
+      members.forEach((id, index) => orderInComponent.set(id, index));
+    }
+
+    const back = new Set();
+    for (const edge of graph.edges) {
+      if (edge.from === edge.to) {
+        back.add(edge.id);
+        continue;
+      }
+      const fromComponent = component.get(edge.from);
+      const toComponent = component.get(edge.to);
+      if (fromComponent === undefined || toComponent === undefined) continue;
+      if (
+        fromComponent === toComponent &&
+        (orderInComponent.get(edge.to) ?? 0) <=
+          (orderInComponent.get(edge.from) ?? 0)
+      ) {
+        back.add(edge.id);
+      }
     }
     return back;
   }
 
-  function computeLayout(graph) {
-    const nodes = graph.nodes;
-    const nodeMap = new Map(nodes.map((node) => [node.id, node]));
-    const order = new Map(nodes.map((node, index) => [node.id, index]));
-    const backEdges = findBackEdges(graph);
-    const forwardEdges = graph.edges.filter((edge) => !backEdges.has(edge.id));
-    const incoming = new Map(nodes.map((node) => [node.id, []]));
-    const outgoing = new Map(nodes.map((node) => [node.id, []]));
-    const indegree = new Map(nodes.map((node) => [node.id, 0]));
+  function medianCoordinate(values) {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
 
-    for (const edge of forwardEdges) {
-      if (!indegree.has(edge.to)) continue;
-      indegree.set(edge.to, indegree.get(edge.to) + 1);
-      incoming.get(edge.to)?.push(edge.from);
-      outgoing.get(edge.from)?.push(edge.to);
+  function averageIndex(values, lookup, fallback) {
+    const positions = values
+      .map((id) => lookup.get(id))
+      .filter((value) => Number.isFinite(value));
+    if (!positions.length) return fallback;
+    return positions.reduce((sum, value) => sum + value, 0) / positions.length;
+  }
+
+  // Pool-adjacent-violators projection keeps the layer order while packing
+  // nodes as close as possible to their preferred centers.
+  function projectLayerCenters(layerIds, desired, sizeById, gap) {
+    const offsets = [];
+    let offset = 0;
+    for (let index = 0; index < layerIds.length; index += 1) {
+      if (index > 0) {
+        offset +=
+          sizeById.get(layerIds[index - 1]) / 2 +
+          gap +
+          sizeById.get(layerIds[index]) / 2;
+      }
+      offsets.push(offset);
     }
+    const blocks = [];
+    layerIds.forEach((id, index) => {
+      const target = desired.get(id) - offsets[index];
+      blocks.push({
+        start: index,
+        end: index,
+        weight: 1,
+        sum: target,
+        mean: target,
+      });
+      while (blocks.length >= 2) {
+        const current = blocks[blocks.length - 1];
+        const previous = blocks[blocks.length - 2];
+        if (previous.mean <= current.mean) break;
+        blocks.pop();
+        blocks.pop();
+        const weight = previous.weight + current.weight;
+        const sum = previous.sum + current.sum;
+        blocks.push({
+          start: previous.start,
+          end: current.end,
+          weight,
+          sum,
+          mean: sum / weight,
+        });
+      }
+    });
+    const result = new Map();
+    for (const block of blocks) {
+      for (let index = block.start; index <= block.end; index += 1) {
+        result.set(layerIds[index], block.mean + offsets[index]);
+      }
+    }
+    return result;
+  }
 
-    const queue = nodes
-      .filter((node) => (indegree.get(node.id) || 0) === 0)
-      .map((node) => node.id)
-      .sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+  function layeredNodeOrder(graph, forwardEdges) {
+    const ids = graph.nodes.map((node) => node.id);
+    const nodeOrder = new Map(ids.map((id, index) => [id, index]));
+    const parents = new Map(ids.map((id) => [id, []]));
+    const children = new Map(ids.map((id) => [id, []]));
+    const indegree = new Map(ids.map((id) => [id, 0]));
+    const outgoing = new Map(ids.map((id) => [id, []]));
+    for (const edge of forwardEdges) {
+      if (!indegree.has(edge.from) || !indegree.has(edge.to)) continue;
+      indegree.set(edge.to, indegree.get(edge.to) + 1);
+      outgoing.get(edge.from).push(edge.to);
+      parents.get(edge.to).push(edge.from);
+      children.get(edge.from).push(edge.to);
+    }
+    const queue = ids
+      .filter((id) => indegree.get(id) === 0)
+      .sort((a, b) => nodeOrder.get(a) - nodeOrder.get(b));
     const topo = [];
+    const seen = new Set();
     while (queue.length) {
       const id = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
       topo.push(id);
       for (const target of outgoing.get(id) || []) {
-        indegree.set(target, indegree.get(target) - 1);
-        if (indegree.get(target) === 0) {
+        const remaining = (indegree.get(target) || 0) - 1;
+        indegree.set(target, remaining);
+        if (remaining === 0) {
           queue.push(target);
-          queue.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+          queue.sort((a, b) => nodeOrder.get(a) - nodeOrder.get(b));
         }
       }
     }
-    for (const node of nodes) {
-      if (!topo.includes(node.id)) topo.push(node.id);
+    for (const id of ids) {
+      if (!seen.has(id)) topo.push(id);
     }
 
-    const rank = new Map(nodes.map((node) => [node.id, 0]));
+    const rawRank = new Map(ids.map((id) => [id, 0]));
     for (const id of topo) {
-      const nextRank = (rank.get(id) || 0) + 1;
+      const nextRank = (rawRank.get(id) || 0) + 1;
       for (const target of outgoing.get(id) || []) {
-        if ((rank.get(target) || 0) < nextRank) rank.set(target, nextRank);
+        if ((rawRank.get(target) || 0) < nextRank) rawRank.set(target, nextRank);
+      }
+    }
+    const maxRank = Math.max(0, ...rawRank.values());
+    const layers = Array.from({ length: maxRank + 1 }, () => []);
+    for (const id of ids) {
+      layers[rawRank.get(id) || 0].push(id);
+    }
+    const nonEmpty = layers.filter((layer) => layer.length);
+    const layerOf = new Map();
+    nonEmpty.forEach((layer, layerIndex) => {
+      layer.sort((a, b) => nodeOrder.get(a) - nodeOrder.get(b));
+      layer.forEach((id) => layerOf.set(id, layerIndex));
+    });
+
+    for (let layerIndex = 1; layerIndex < nonEmpty.length; layerIndex += 1) {
+      const previous = new Map(
+        nonEmpty[layerIndex - 1].map((id, index) => [id, index]),
+      );
+      nonEmpty[layerIndex].sort((a, b) => {
+        const parentA = averageIndex(parents.get(a) || [], previous, Infinity);
+        const parentB = averageIndex(parents.get(b) || [], previous, Infinity);
+        return parentA - parentB || nodeOrder.get(a) - nodeOrder.get(b);
+      });
+    }
+
+    for (let pass = 0; pass < 4; pass += 1) {
+      if (pass % 2 === 0) {
+        for (let layerIndex = 1; layerIndex < nonEmpty.length; layerIndex += 1) {
+          const currentIndex = new Map(
+            nonEmpty[layerIndex].map((id, index) => [id, index]),
+          );
+          const previous = new Map(
+            nonEmpty[layerIndex - 1].map((id, index) => [id, index]),
+          );
+          nonEmpty[layerIndex].sort((a, b) => {
+            const keyA = averageIndex(parents.get(a) || [], previous, currentIndex.get(a));
+            const keyB = averageIndex(parents.get(b) || [], previous, currentIndex.get(b));
+            return keyA - keyB || currentIndex.get(a) - currentIndex.get(b);
+          });
+        }
+      } else {
+        for (let layerIndex = nonEmpty.length - 2; layerIndex >= 0; layerIndex -= 1) {
+          const currentIndex = new Map(
+            nonEmpty[layerIndex].map((id, index) => [id, index]),
+          );
+          const next = new Map(
+            nonEmpty[layerIndex + 1].map((id, index) => [id, index]),
+          );
+          nonEmpty[layerIndex].sort((a, b) => {
+            const keyA = averageIndex(children.get(a) || [], next, currentIndex.get(a));
+            const keyB = averageIndex(children.get(b) || [], next, currentIndex.get(b));
+            return keyA - keyB || currentIndex.get(a) - currentIndex.get(b);
+          });
+        }
       }
     }
 
-    const layers = new Map();
-    for (const node of nodes) {
-      const r = rank.get(node.id) || 0;
-      if (!layers.has(r)) layers.set(r, []);
-      layers.get(r).push(node.id);
+    return { layers: nonEmpty, layerOf, parents, children };
+  }
+
+  // Layered layout: rank forward edges, reduce crossings with barycenter
+  // sweeps, then align nodes across adjacent layers.
+  function computeLayout(graph) {
+    const nodes = graph.nodes;
+    if (!nodes.length) {
+      state.layoutMeta = {
+        direction: state.layoutDirection,
+        ranks: new Map(),
+        layers: [],
+        nodeOrder: new Map(),
+      };
+      return new Map();
     }
-    const layerKeys = [...layers.keys()].sort((a, b) => a - b);
-    let previousOrder = new Map();
-    for (const layerKey of layerKeys) {
-      const ids = layers.get(layerKey);
-      ids.sort((a, b) => {
-        const parentsA = (incoming.get(a) || []).map((id) => previousOrder.get(id)).filter(Number.isFinite);
-        const parentsB = (incoming.get(b) || []).map((id) => previousOrder.get(id)).filter(Number.isFinite);
-        const avgA = parentsA.length ? parentsA.reduce((sum, value) => sum + value, 0) / parentsA.length : 0;
-        const avgB = parentsB.length ? parentsB.reduce((sum, value) => sum + value, 0) / parentsB.length : 0;
-        return avgA - avgB || (order.get(a) ?? 0) - (order.get(b) ?? 0);
-      });
-      ids.forEach((id, index) => previousOrder.set(id, index));
-    }
+    const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+    const nodeOrder = new Map(nodes.map((node, index) => [node.id, index]));
+    const backEdges = findBackEdges(graph);
+    const forwardEdges = graph.edges.filter(
+      (edge) => edge.from !== edge.to && !backEdges.has(edge.id),
+    );
+    const { layers, layerOf, parents, children } = layeredNodeOrder(
+      graph,
+      forwardEdges,
+    );
 
     const stageRect = refs.stage.getBoundingClientRect();
     const direction =
-      layerKeys.length <= 4 && stageRect.width >= 980 ? "horizontal" : "vertical";
-    state.layoutDirection = direction;
-    const columnGap = direction === "vertical" ? 68 : 70;
-    const rowGap = direction === "vertical" ? 42 : 46;
-    const marginX = 86;
-    const marginY = 84;
-    const layerMetrics = layerKeys.map((layerKey) => {
-      const ids = layers.get(layerKey);
-      const sizes = ids.map((id) => nodeSize(nodeMap.get(id)));
-      const totalWidth =
-        sizes.reduce((sum, size) => sum + size.w, 0) +
-        columnGap * Math.max(0, ids.length - 1);
-      const totalHeight =
-        sizes.reduce((sum, size) => sum + size.h, 0) +
-        rowGap * Math.max(0, ids.length - 1);
-      return { layerKey, ids, sizes, totalWidth, totalHeight };
-    });
-    const positions = new Map();
+      layers.length <= 4 && stageRect.width >= 980 ? "horizontal" : "vertical";
+    const vertical = direction === "vertical";
+    const layerGap = vertical ? 54 : 84;
+    const siblingGap = vertical ? 72 : 54;
+    const crossSize = new Map(
+      nodes.map((node) => {
+        const size = baseNodeSize(node);
+        return [node.id, vertical ? size.w : size.h];
+      }),
+    );
 
-    if (direction === "vertical") {
-      const maxRowWidth = Math.max(...layerMetrics.map((layer) => layer.totalWidth), 220);
-      const rowPitch = Math.max(78, ...nodes.map((node) => nodeSize(node).h)) + rowGap;
-      layerMetrics.forEach((layer, rowIndex) => {
-        let x = marginX + (maxRowWidth - layer.totalWidth) / 2;
-        const rowHeight = Math.max(...layer.sizes.map((size) => size.h));
-        for (let index = 0; index < layer.ids.length; index += 1) {
-          const id = layer.ids[index];
-          const size = layer.sizes[index];
-          positions.set(id, {
-            x,
-            y: marginY + rowIndex * rowPitch + (rowHeight - size.h) / 2,
-            w: size.w,
-            h: size.h,
-          });
-          x += size.w + columnGap;
-        }
-      });
-    } else {
-      const maxLayerHeight = Math.max(...layerMetrics.map((layer) => layer.totalHeight), 100);
-      const maxNodeWidth = Math.max(...nodes.map((node) => nodeSize(node).w), 180);
-      layerMetrics.forEach((layer, columnIndex) => {
-        let y = marginY + (maxLayerHeight - layer.totalHeight) / 2;
-        const x = marginX + columnIndex * (maxNodeWidth + columnGap);
-        for (let index = 0; index < layer.ids.length; index += 1) {
-          const id = layer.ids[index];
-          const size = layer.sizes[index];
-          positions.set(id, {
-            x: x + (maxNodeWidth - size.w) / 2,
-            y,
-            w: size.w,
-            h: size.h,
-          });
-          y += size.h + rowGap;
-        }
-      });
+    const centers = new Map();
+    for (const layerIds of layers) {
+      const total =
+        layerIds.reduce((sum, id) => sum + crossSize.get(id), 0) +
+        siblingGap * Math.max(0, layerIds.length - 1);
+      let cursor = -total / 2;
+      for (const id of layerIds) {
+        const size = crossSize.get(id);
+        centers.set(id, cursor + size / 2);
+        cursor += size + siblingGap;
+      }
     }
+
+    const layerNeighbors = (id, neighborMap, expectedLayer) => {
+      const adjacent = (neighborMap.get(id) || []).filter(
+        (neighborId) => layerOf.get(neighborId) === expectedLayer,
+      );
+      return adjacent.length ? adjacent : neighborMap.get(id) || [];
+    };
+
+    for (let iteration = 0; iteration < 6; iteration += 1) {
+      for (let layerIndex = 1; layerIndex < layers.length; layerIndex += 1) {
+        const desired = new Map();
+        for (const id of layers[layerIndex]) {
+          const neighbors = layerNeighbors(id, parents, layerIndex - 1);
+          const median = medianCoordinate(
+            neighbors.map((neighborId) => centers.get(neighborId)).filter(Number.isFinite),
+          );
+          desired.set(id, median ?? centers.get(id));
+        }
+        const projected = projectLayerCenters(
+          layers[layerIndex],
+          desired,
+          crossSize,
+          siblingGap,
+        );
+        for (const [id, value] of projected) centers.set(id, value);
+      }
+      for (let layerIndex = layers.length - 2; layerIndex >= 0; layerIndex -= 1) {
+        const desired = new Map();
+        for (const id of layers[layerIndex]) {
+          const neighbors = layerNeighbors(id, children, layerIndex + 1);
+          const median = medianCoordinate(
+            neighbors.map((neighborId) => centers.get(neighborId)).filter(Number.isFinite),
+          );
+          desired.set(id, median ?? centers.get(id));
+        }
+        const projected = projectLayerCenters(
+          layers[layerIndex],
+          desired,
+          crossSize,
+          siblingGap,
+        );
+        for (const [id, value] of projected) centers.set(id, value);
+      }
+    }
+
+    let minCenter = Infinity;
+    let maxCenter = -Infinity;
+    for (const value of centers.values()) {
+      minCenter = Math.min(minCenter, value);
+      maxCenter = Math.max(maxCenter, value);
+    }
+    const centerShift = -(minCenter + maxCenter) / 2;
+    for (const [id, value] of centers) centers.set(id, value + centerShift);
+
+    const positions = new Map();
+    let mainCursor = 0;
+    for (const layerIds of layers) {
+      const sizes = layerIds.map((id) => baseNodeSize(nodeMap.get(id)));
+      const layerMain = Math.max(
+        ...sizes.map((size) => (vertical ? size.h : size.w)),
+      );
+      for (const id of layerIds) {
+        const size = baseNodeSize(nodeMap.get(id));
+        if (vertical) {
+          positions.set(id, {
+            x: centers.get(id) - size.w / 2,
+            y: mainCursor + (layerMain - size.h) / 2,
+            w: size.w,
+            h: size.h,
+          });
+        } else {
+          positions.set(id, {
+            x: mainCursor + (layerMain - size.w) / 2,
+            y: centers.get(id) - size.h / 2,
+            w: size.w,
+            h: size.h,
+          });
+        }
+      }
+      mainCursor += layerMain + layerGap;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    for (const position of positions.values()) {
+      minX = Math.min(minX, position.x);
+      minY = Math.min(minY, position.y);
+    }
+    const offsetX = 86 - minX;
+    const offsetY = 84 - minY;
+    for (const position of positions.values()) {
+      position.x += offsetX;
+      position.y += offsetY;
+    }
+
+    const ranks = new Map();
+    layers.forEach((layerIds, layerIndex) => {
+      for (const id of layerIds) ranks.set(id, layerIndex);
+    });
+    state.layoutDirection = direction;
+    state.layoutMeta = {
+      direction,
+      ranks,
+      layers: layers.map((layerIds) => [...layerIds]),
+      nodeOrder,
+      layerGap,
+      siblingGap,
+    };
     return positions;
   }
 
@@ -797,7 +1185,13 @@
 
   function acceptAnalysis(analysis) {
     state.error = null;
-    const nextKey = `${analysis.document?.path || ""}#${analysis.document?.version ?? ""}#${analysis.graphs?.length ?? 0}#${analysis.diagnostics?.length ?? 0}#${state.locale}`;
+    const diagnosticKey = (analysis.diagnostics || [])
+      .map(
+        (item) =>
+          `${item.severity}:${item.code}:${item.nodeId || ""}:${item.edgeId || ""}:${(item.relatedNodeIds || []).join(",")}`,
+      )
+      .join("|");
+    const nextKey = `${analysis.document?.path || ""}#${analysis.document?.version ?? ""}#${analysis.graphs?.length ?? 0}#${diagnosticKey}#${state.locale}`;
     if (nextKey === state.analysisKey && state.analysis && !state.preferredWorkflowId) {
       state.analysis = analysis;
       return;
@@ -937,6 +1331,8 @@
   function clearGraphLayers() {
     refs.edgesLayer.innerHTML = "";
     refs.nodesLayer.innerHTML = "";
+    state.edgeGeometries = new Map();
+    state.contentBounds = null;
     refs.graphSvg.classList.remove("has-graph");
   }
 
@@ -1259,13 +1655,20 @@
     return group;
   }
 
-  function nodePills(node, graph) {
+  function nodeMetaItems(node, graph) {
     if (node.kind === "entry" || node.kind === "exit") return [];
-    if (node.kind === "dynamic") return [t("pill.runtimeTarget")];
-    if (node.kind === "missing") return [t("pill.notDeclared")];
-    const pills = [];
+    if (node.kind === "dynamic") {
+      return [{ text: t("pill.runtimeTarget"), tone: "warning" }];
+    }
+    if (node.kind === "missing") {
+      return [{ text: t("pill.notDeclared"), tone: "error" }];
+    }
+    const items = [];
     if (node.kind === "subgraph") {
-      pills.push(t("pill.subgraph", { name: node.subgraph?.variable || "" }));
+      items.push({
+        text: t("pill.subgraph", { name: node.subgraph?.variable || "" }),
+        tone: "subgraph",
+      });
     }
     if (node.kind === "router") {
       const targets = new Set(
@@ -1273,51 +1676,74 @@
           .filter((edge) => edge.kind === "conditional")
           .map((edge) => edge.to),
       );
-      pills.push(countText(targets.size, "pill.branchOne", "pill.branchMany"));
+      items.push({
+        text: countText(targets.size, "pill.branchOne", "pill.branchMany"),
+        tone: "branch",
+      });
     }
-    if (node.reads?.length) pills.push(t("pill.read", { count: node.reads.length }));
-    if (node.writes?.length) pills.push(t("pill.write", { count: node.writes.length }));
-    return pills.slice(0, 2);
+    if (node.reads?.length) {
+      items.push({ text: t("pill.read", { count: node.reads.length }), tone: "read" });
+    }
+    if (node.writes?.length) {
+      items.push({ text: t("pill.write", { count: node.writes.length }), tone: "write" });
+    }
+    return items.slice(0, 2);
   }
 
-  function renderNode(node, nodePos, graph, sequence, animate) {
+  function renderNode(node, nodePos, graph, sequence, animate, issues = []) {
     const { w, h } = nodePos;
     const isSynthetic = node.kind === "entry" || node.kind === "exit";
+    const baseHeight = baseNodeSize(node).h;
+    const isCompact = !isSynthetic && baseHeight < 72;
     const nodeLabel = displayNodeLabel(node, node.id);
-    const group = createSvg("g", {
+    const primaryIssue = issues[0] || null;
+    const issueSeverity = primaryIssue?.severity === "error" ? "error" : "warning";
+    const issueSummary = primaryIssue
+      ? `${diagnosticLabel(primaryIssue)} · ${diagnosticReason(primaryIssue)}`
+      : "";
+    const ariaLabel = `${kindLabel(node.kind)}: ${nodeLabel}${
+      primaryIssue ? ` · ${t("node.issueAria", { label: issueSummary })}` : ""
+    }`;
+    const nodeAttributes = {
       class: "node-group",
       "data-id": node.id,
       "data-kind": node.kind,
       transform: `translate(${nodePos.x} ${nodePos.y})`,
       tabindex: "0",
       role: "button",
-      "aria-label": `${kindLabel(node.kind)}: ${nodeLabel}`,
-    });
+      "aria-label": ariaLabel,
+    };
+    if (primaryIssue) {
+      nodeAttributes["data-issue"] = issueSeverity;
+      nodeAttributes["data-issue-count"] = String(issues.length);
+    }
+    const group = createSvg("g", nodeAttributes);
     if (animate) {
       group.classList.add("entering");
       group.style.animationDelay = `${Math.min(sequence * 32, 420)}ms`;
     }
     const title = createSvg("title");
-    title.textContent = node.callable
-      ? `${nodeLabel}\n${node.callable}`
-      : nodeLabel;
+    title.textContent = [
+      node.callable ? `${nodeLabel}\n${node.callable}` : nodeLabel,
+      ...issues.map((item) => `${diagnosticLabel(item)}: ${item.message}`),
+    ].join("\n");
     group.append(title);
     group.append(
       createSvg("rect", {
         class: "node-card",
         width: w,
         height: h,
-        rx: isSynthetic ? 18 : 14,
+        rx: isSynthetic ? 16 : 14,
       }),
     );
     group.append(
       createSvg("rect", {
         class: "node-stripe",
         x: 0,
-        y: isSynthetic ? 9 : 11,
-        width: 5,
-        height: h - (isSynthetic ? 18 : 22),
-        rx: 2.5,
+        y: isSynthetic ? 10 : 11,
+        width: 4,
+        height: h - (isSynthetic ? 20 : 22),
+        rx: 2,
       }),
     );
 
@@ -1330,29 +1756,23 @@
         : node.kind === "missing"
           ? "!"
           : String(sequence + 1).padStart(2, "0");
-    group.append(
-      createSvg("circle", {
-        class: "node-index-bg",
-        cx: isSynthetic ? 20 : 22,
-        cy: isSynthetic ? h / 2 : 21,
-        r: 10,
-      }),
-    );
+    const titleY = isSynthetic ? baseHeight / 2 + 4.2 : isCompact ? 22 : 25;
+    const indexX = isSynthetic ? 18 : 15;
     const indexText = createSvg("text", {
       class: "node-index-text",
-      x: isSynthetic ? 20 : 22,
-      y: isSynthetic ? h / 2 + 3.2 : 24.2,
+      x: indexX,
+      y: titleY - 0.8,
       "text-anchor": "middle",
     });
     indexText.textContent = badgeText;
     group.append(indexText);
 
-    const labelX = isSynthetic ? 36 : 40;
-    const labelMax = isSynthetic ? 10 : 18;
+    const labelX = isSynthetic ? 31 : 36;
+    const labelMax = isSynthetic ? 11 : 19;
     const label = createSvg("text", {
       class: "node-label",
       x: labelX,
-      y: isSynthetic ? h / 2 + 4.6 : 25,
+      y: titleY,
     });
     label.textContent = truncate(nodeLabel, labelMax);
     group.append(label);
@@ -1360,42 +1780,140 @@
     if (!isSynthetic) {
       const callable = createSvg("text", {
         class: "node-callable",
-        x: 40,
-        y: 43,
+        x: labelX,
+        y: isCompact ? 37 : 41,
       });
       callable.textContent = truncate(node.callable || node.id, 24);
       group.append(callable);
     }
 
     const glyph = nodeGlyph(node);
-    glyph.setAttribute("transform", `translate(${w - 27} ${isSynthetic ? (h - 16) / 2 : 7})`);
+    glyph.setAttribute(
+      "transform",
+      `translate(${w - 26} ${isSynthetic ? (baseHeight - 16) / 2 : isCompact ? 4 : 7})`,
+    );
     group.append(glyph);
 
-    const pills = nodePills(node, graph);
-    let pillX = 40;
-    const pillY = h - 22;
-    for (const text of pills) {
-      const width = Math.max(31, text.length * 5.3 + 12);
-      if (pillX + width > w - 10) break;
+    const dividerY = isCompact ? 45 : 49;
+    const footerBaseline = isCompact ? 58.5 : 64.2;
+    const metaItems = primaryIssue ? [] : nodeMetaItems(node, graph);
+    const showDivider = Boolean(primaryIssue) || metaItems.length > 0;
+
+    if (primaryIssue) {
       group.append(
-        createSvg("rect", {
-          class: "node-pill-bg",
-          x: pillX,
-          y: pillY,
-          width,
-          height: 15,
-          rx: 5,
+        createSvg("path", {
+          class: "node-issue-bg",
+          d: [
+            `M 1 ${dividerY + 0.6}`,
+            `H ${w - 1}`,
+            `V ${h - 14}`,
+            `Q ${w - 1} ${h - 1} ${w - 14} ${h - 1}`,
+            `H 14`,
+            `Q 1 ${h - 1} 1 ${h - 14}`,
+            "Z",
+          ].join(" "),
         }),
       );
-      const pillText = createSvg("text", {
-        class: "node-pill-text",
-        x: pillX + width / 2,
-        y: pillY + 10.4,
+    }
+
+    if (showDivider) {
+      group.append(
+        createSvg("line", {
+          class: "node-divider",
+          x1: 15,
+          y1: dividerY,
+          x2: w - 15,
+          y2: dividerY,
+        }),
+      );
+    }
+
+    if (primaryIssue) {
+      const iconX = 17.4;
+      const iconY = footerBaseline - 3.2;
+      group.append(
+        createSvg("circle", {
+          class: "node-issue-icon-ring",
+          cx: iconX,
+          cy: iconY,
+          r: 5.2,
+        }),
+      );
+      const mark = createSvg("text", {
+        class: "node-issue-mark",
+        x: iconX,
+        y: footerBaseline,
         "text-anchor": "middle",
       });
-      pillText.textContent = text;
-      group.append(pillText);
-      pillX += width + 5;
+      mark.textContent = "!";
+      group.append(mark);
+
+      const copyX = 28;
+      const moreWidth = issues.length > 1 ? 21 : 0;
+      const textRight = w - 12 - moreWidth;
+      const availableUnits = Math.max(6, (textRight - copyX) / 8.15);
+      const labelText = diagnosticLabel(primaryIssue);
+      const reasonText = diagnosticReason(primaryIssue);
+      const labelUnits = displayWidthUnits(labelText);
+      const fittedLabel =
+        labelUnits <= availableUnits - 3
+          ? labelText
+          : fitSvgText(labelText, availableUnits);
+      const fittedReason =
+        fittedLabel === labelText
+          ? fitSvgText(reasonText, Math.max(0, availableUnits - labelUnits - 2.2))
+          : "";
+      const footerText = createSvg("text", {
+        class: "node-issue-copy",
+        x: copyX,
+        y: footerBaseline,
+      });
+      const labelSpan = createSvg("tspan", { class: "node-issue-label" });
+      labelSpan.textContent = fittedLabel;
+      footerText.append(labelSpan);
+      if (fittedReason) {
+        const separatorSpan = createSvg("tspan", { class: "node-issue-separator" });
+        separatorSpan.textContent = " · ";
+        footerText.append(separatorSpan);
+        const reasonSpan = createSvg("tspan", { class: "node-issue-reason" });
+        reasonSpan.textContent = fittedReason;
+        footerText.append(reasonSpan);
+      }
+      group.append(footerText);
+      if (issues.length > 1) {
+        const more = createSvg("text", {
+          class: "node-issue-more",
+          x: w - 14,
+          y: footerBaseline,
+          "text-anchor": "end",
+        });
+        more.textContent = `+${issues.length - 1}`;
+        group.append(more);
+      }
+      return group;
+    }
+
+    let metaX = 16;
+    for (const item of metaItems) {
+      const itemUnits = displayWidthUnits(item.text);
+      const itemWidth = 7.6 + itemUnits * 8.15;
+      if (metaX + itemWidth > w - 14) break;
+      group.append(
+        createSvg("circle", {
+          class: `node-meta-dot tone-${item.tone}`,
+          cx: metaX + 2.2,
+          cy: footerBaseline - 2.9,
+          r: 2.1,
+        }),
+      );
+      const itemText = createSvg("text", {
+        class: "node-meta-text",
+        x: metaX + 7.6,
+        y: footerBaseline,
+      });
+      itemText.textContent = item.text;
+      group.append(itemText);
+      metaX += itemWidth + 11;
     }
     return group;
   }
@@ -1411,129 +1929,692 @@
     return edge.label || (edge.kind === "conditional" ? t("edge.conditional") : t("edge.direct"));
   }
 
-  function edgeGeometry(edge, occurrence, pairCount) {
-    const source = state.positions.get(edge.from);
-    const target = state.positions.get(edge.to);
-    if (!source || !target) return null;
-    const centerOffset = occurrence - (pairCount - 1) / 2;
-    const vertical = state.layoutDirection === "vertical";
+  function nodeSidePoint(position, side, fraction = 0.5) {
+    if (side === "top") {
+      return { x: position.x + position.w * fraction, y: position.y };
+    }
+    if (side === "bottom") {
+      return { x: position.x + position.w * fraction, y: position.y + position.h };
+    }
+    if (side === "left") {
+      return { x: position.x, y: position.y + position.h * fraction };
+    }
+    return { x: position.x + position.w, y: position.y + position.h * fraction };
+  }
 
-    if (edge.from === edge.to) {
-      if (vertical) {
-        const x1 = source.x + source.w;
-        const y1 = source.y + source.h * 0.35;
-        const right = x1 + 70 + Math.abs(centerOffset) * 16;
-        const path = [
-          `M ${x1} ${y1}`,
-          `C ${right} ${y1}, ${right} ${y1 - 54}, ${source.x + source.w / 2} ${source.y}`,
-          `S ${source.x + 42} ${y1}, ${x1} ${source.y + source.h * 0.65}`,
-        ].join(" ");
-        return {
-          path,
-          labelX: right + 4,
-          labelY: source.y + 10,
-        };
+  function sideFractions(count) {
+    if (count <= 1) return [0.5];
+    const spread = count === 2 ? 0.18 : count === 3 ? 0.26 : 0.32;
+    return Array.from(
+      { length: count },
+      (_, index) => 0.5 + (index / (count - 1) - 0.5) * spread * 2,
+    );
+  }
+
+  function edgeLabelWidth(text) {
+    let width = 0;
+    for (const character of String(text || "")) {
+      width += /[\u2e80-\u9fff\u3000-\u303f\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(
+        character,
+      )
+        ? 9.6
+        : 5.75;
+    }
+    return Math.max(30, width + 18);
+  }
+
+  function svgNumber(value) {
+    if (!Number.isFinite(value)) return "0";
+    const rounded = Math.round(value * 100) / 100;
+    return rounded === 0 ? "0" : String(rounded);
+  }
+
+  function roundedOrthogonalPath(points, radius = 13) {
+    const clean = [];
+    for (const point of points) {
+      const previous = clean[clean.length - 1];
+      if (!previous || Math.hypot(point.x - previous.x, point.y - previous.y) > 0.4) {
+        clean.push(point);
       }
-      const x1 = source.x + source.w;
-      const y1 = source.y + source.h / 2;
-      const top = source.y - 70 - Math.abs(centerOffset) * 12;
-      const path = [
-        `M ${x1} ${y1}`,
-        `C ${x1 + 76} ${y1}, ${x1 + 68} ${top}, ${source.x + source.w / 2} ${top}`,
-        `S ${source.x - 66} ${y1}, ${source.x} ${y1}`,
-      ].join(" ");
-      return {
-        path,
-        labelX: source.x + source.w / 2,
-        labelY: top - 4,
-      };
     }
-
-    if (vertical) {
-      const isBack = state.backEdges.has(edge.id) || target.y + 10 < source.y;
-      if (isBack) {
-        const sx = source.x + source.w;
-        const sy = source.y + source.h / 2;
-        const tx = target.x + target.w;
-        const ty = target.y + target.h / 2;
-        const bend = 82 + Math.abs(centerOffset) * 24;
-        const path = [
-          `M ${sx} ${sy}`,
-          `C ${sx + bend} ${sy}, ${tx + bend} ${ty}, ${tx} ${ty}`,
-        ].join(" ");
-        return {
-          path,
-          labelX: Math.max(sx, tx) + bend * 0.68,
-          labelY: (sy + ty) / 2,
-        };
+    if (!clean.length) return "";
+    if (clean.length <= 2) {
+      return clean
+        .map(
+          (point, index) =>
+            `${index ? "L" : "M"} ${svgNumber(point.x)} ${svgNumber(point.y)}`,
+        )
+        .join(" ");
+    }
+    const commands = [`M ${svgNumber(clean[0].x)} ${svgNumber(clean[0].y)}`];
+    for (let index = 1; index < clean.length - 1; index += 1) {
+      const previous = clean[index - 1];
+      const corner = clean[index];
+      const next = clean[index + 1];
+      const incoming = Math.hypot(corner.x - previous.x, corner.y - previous.y);
+      const outgoing = Math.hypot(next.x - corner.x, next.y - corner.y);
+      const bend = Math.min(radius, incoming / 2, outgoing / 2);
+      if (bend < 1) {
+        commands.push(`L ${svgNumber(corner.x)} ${svgNumber(corner.y)}`);
+        continue;
       }
-      const x1 = source.x + source.w / 2;
-      const y1 = source.y + source.h;
-      const x2 = target.x + target.w / 2;
-      const y2 = target.y;
-      const dy = Math.max(42, Math.abs(y2 - y1) * 0.42);
-      const horizontalOffset = centerOffset * 22;
-      const path = [
-        `M ${x1} ${y1}`,
-        `C ${x1 + horizontalOffset} ${y1 + dy}, ${x2 + horizontalOffset} ${y2 - dy}, ${x2} ${y2}`,
-      ].join(" ");
-      return {
-        path,
-        labelX: (x1 + x2) / 2 + horizontalOffset * 0.7,
-        labelY: (y1 + y2) / 2,
+      const before = {
+        x: corner.x + ((previous.x - corner.x) / incoming) * bend,
+        y: corner.y + ((previous.y - corner.y) / incoming) * bend,
       };
-    }
-
-    const isBack = state.backEdges.has(edge.id) || target.x + 10 < source.x;
-    if (isBack) {
-      const sx = source.x + source.w / 2;
-      const sy = source.y + source.h;
-      const tx = target.x + target.w / 2;
-      const ty = target.y + target.h;
-      const bend = 92 + Math.abs(centerOffset) * 22;
-      const path = [
-        `M ${sx} ${sy}`,
-        `C ${sx} ${sy + bend}, ${tx} ${ty + bend}, ${tx} ${ty}`,
-      ].join(" ");
-      return {
-        path,
-        labelX: (sx + tx) / 2,
-        labelY: Math.max(sy, ty) + bend * 0.72,
+      const after = {
+        x: corner.x + ((next.x - corner.x) / outgoing) * bend,
+        y: corner.y + ((next.y - corner.y) / outgoing) * bend,
       };
+      commands.push(`L ${svgNumber(before.x)} ${svgNumber(before.y)}`);
+      commands.push(
+        `Q ${svgNumber(corner.x)} ${svgNumber(corner.y)} ${svgNumber(after.x)} ${svgNumber(after.y)}`,
+      );
     }
+    const last = clean[clean.length - 1];
+    commands.push(`L ${svgNumber(last.x)} ${svgNumber(last.y)}`);
+    return commands.join(" ");
+  }
 
-    const x1 = source.x + source.w;
-    const y1 = source.y + source.h / 2;
-    const x2 = target.x;
-    const y2 = target.y + target.h / 2;
-    const dx = Math.max(54, Math.abs(x2 - x1) * 0.44);
-    const verticalOffset = centerOffset * 17;
-    const path = [
-      `M ${x1} ${y1}`,
-      `C ${x1 + dx} ${y1 + verticalOffset}, ${x2 - dx} ${y2 + verticalOffset}, ${x2} ${y2}`,
-    ].join(" ");
+  function cubicPoint(p0, p1, p2, p3, time) {
+    const inverse = 1 - time;
     return {
-      path,
-      labelX: (x1 + x2) / 2,
-      labelY: (y1 + y2) / 2 + verticalOffset * 0.68,
+      x:
+        inverse ** 3 * p0.x +
+        3 * inverse ** 2 * time * p1.x +
+        3 * inverse * time ** 2 * p2.x +
+        time ** 3 * p3.x,
+      y:
+        inverse ** 3 * p0.y +
+        3 * inverse ** 2 * time * p1.y +
+        3 * inverse * time ** 2 * p2.y +
+        time ** 3 * p3.y,
     };
+  }
+
+  function polylineLabelCandidates(points, preferredSegments = []) {
+    const segments = [];
+    for (let index = 0; index < points.length - 1; index += 1) {
+      const start = points[index];
+      const end = points[index + 1];
+      const length = Math.hypot(end.x - start.x, end.y - start.y);
+      if (length >= 8) {
+        segments.push({ start, end, length, index });
+      }
+    }
+    segments.sort((left, right) => {
+      const leftPreferred = preferredSegments.includes(left.index) ? 1 : 0;
+      const rightPreferred = preferredSegments.includes(right.index) ? 1 : 0;
+      return rightPreferred - leftPreferred || right.length - left.length;
+    });
+    const candidates = [];
+    for (const segment of segments) {
+      const fractions =
+        segment.length > 120
+          ? [0.5, 0.36, 0.64, 0.24, 0.76]
+          : [0.5, 0.35, 0.65];
+      for (const fraction of fractions) {
+        candidates.push({
+          x: segment.start.x + (segment.end.x - segment.start.x) * fraction,
+          y: segment.start.y + (segment.end.y - segment.start.y) * fraction,
+        });
+      }
+    }
+    if (!candidates.length) candidates.push(points[0]);
+    return candidates;
+  }
+
+  function rectsIntersect(left, right) {
+    return (
+      left.minX < right.maxX &&
+      left.maxX > right.minX &&
+      left.minY < right.maxY &&
+      left.maxY > right.minY
+    );
+  }
+
+  // Resolve ports and lanes for every edge together so converging routes and
+  // labels are separated before they are rendered.
+  function computeEdgeGeometries(graph) {
+    const positions = state.positions;
+    const result = new Map();
+    if (!graph || !positions.size) {
+      state.contentBounds = null;
+      return result;
+    }
+    const layout = state.layoutMeta || {};
+    const vertical = (layout.direction || state.layoutDirection) === "vertical";
+    const backEdges = findBackEdges(graph);
+    const nodeOrder =
+      layout.nodeOrder ||
+      new Map(graph.nodes.map((node, index) => [node.id, index]));
+    let layers = layout.layers || [];
+    if (!layers.length || layers.some((layer) => !layer?.length)) {
+      layers = [graph.nodes.map((node) => node.id)];
+    }
+    const layerIndex = new Map();
+    layers.forEach((ids, index) => {
+      for (const id of ids) layerIndex.set(id, index);
+    });
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const position of positions.values()) {
+      minX = Math.min(minX, position.x);
+      minY = Math.min(minY, position.y);
+      maxX = Math.max(maxX, position.x + position.w);
+      maxY = Math.max(maxY, position.y + position.h);
+    }
+    if (!Number.isFinite(minX)) {
+      state.contentBounds = null;
+      return result;
+    }
+    const crossCenter = (position) =>
+      vertical ? position.x + position.w / 2 : position.y + position.h / 2;
+
+    const layerMetrics = layers.map((ids) => {
+      let minMain = Infinity;
+      let maxMain = -Infinity;
+      for (const id of ids) {
+        const position = positions.get(id);
+        if (!position) continue;
+        minMain = Math.min(minMain, vertical ? position.y : position.x);
+        maxMain = Math.max(
+          maxMain,
+          vertical ? position.y + position.h : position.x + position.w,
+        );
+      }
+      return { minMain, maxMain };
+    });
+
+    const pairTotals = new Map();
+    for (const edge of graph.edges) {
+      const key = `${edge.from}|${edge.to}`;
+      pairTotals.set(key, (pairTotals.get(key) || 0) + 1);
+    }
+    const seenPairs = new Map();
+    const entries = [];
+    graph.edges.forEach((edge, index) => {
+      const source = positions.get(edge.from);
+      const target = positions.get(edge.to);
+      if (!source || !target) return;
+      const pairKey = `${edge.from}|${edge.to}`;
+      const pairOccurrence = seenPairs.get(pairKey) || 0;
+      seenPairs.set(pairKey, pairOccurrence + 1);
+      const entry = {
+        edge,
+        index,
+        source,
+        target,
+        fromRank: layerIndex.get(edge.from) ?? 0,
+        toRank: layerIndex.get(edge.to) ?? 0,
+        pairOccurrence,
+        pairCount: pairTotals.get(pairKey) || 1,
+      };
+      if (edge.from === edge.to) {
+        entry.routeKind = "self";
+      } else if (backEdges.has(edge.id) || entry.toRank <= entry.fromRank) {
+        entry.routeKind = "back";
+        entry.span = Math.max(1, Math.abs(entry.fromRank - entry.toRank));
+      } else if (entry.toRank - entry.fromRank === 1) {
+        entry.routeKind = "adjacent";
+        entry.span = 1;
+      } else {
+        entry.routeKind = "long";
+        entry.span = entry.toRank - entry.fromRank;
+      }
+      entries.push(entry);
+    });
+
+    const laneSides = vertical ? ["left", "right"] : ["top", "bottom"];
+    const extremeCache = new Map();
+    const isLayerExtreme = (nodeId, side) => {
+      const cacheKey = `${nodeId}:${side}`;
+      if (extremeCache.has(cacheKey)) return extremeCache.get(cacheKey);
+      const ids = layers[layerIndex.get(nodeId)] || [nodeId];
+      if (ids.length <= 1) {
+        extremeCache.set(cacheKey, true);
+        return true;
+      }
+      const values = ids
+        .map((id) => positions.get(id))
+        .filter(Boolean)
+        .map(crossCenter);
+      const own = crossCenter(positions.get(nodeId));
+      const result =
+        side === "left" || side === "top"
+          ? own <= Math.min(...values) + 0.5
+          : own >= Math.max(...values) - 0.5;
+      extremeCache.set(cacheKey, result);
+      return result;
+    };
+    const sideCost = (entry, side) => {
+      const source = crossCenter(entry.source);
+      const target = crossCenter(entry.target);
+      const low = vertical ? minX : minY;
+      const high = vertical ? maxX : maxY;
+      return side === "left" || side === "top"
+        ? source - low + (target - low)
+        : high - source + (high - target);
+    };
+
+    const specials = [];
+    for (const entry of entries) {
+      if (entry.routeKind !== "long" && entry.routeKind !== "back") continue;
+      const feasible = laneSides.filter(
+        (side) => isLayerExtreme(entry.edge.from, side) && isLayerExtreme(entry.edge.to, side),
+      );
+      if (entry.routeKind === "back") {
+        const preference = [laneSides[1], laneSides[0]];
+        const chosen = preference.find((side) => feasible.includes(side));
+        entry.routeMode = chosen ? "side" : "gutter";
+        entry.laneSide = chosen || laneSides[1];
+      } else {
+        const options = feasible.length ? feasible : laneSides;
+        options.sort(
+          (left, right) =>
+            sideCost(entry, left) - sideCost(entry, right) ||
+            laneSides.indexOf(left) - laneSides.indexOf(right),
+        );
+        entry.laneSide = options[0];
+        entry.routeMode = feasible.length ? "side" : "gutter";
+      }
+      specials.push(entry);
+    }
+
+    const sideLayouts = new Map();
+    for (const side of laneSides) {
+      const group = specials.filter((entry) => entry.laneSide === side);
+      if (!group.length) {
+        sideLayouts.set(side, { clearance: 38, count: 0, maxRank: -1, gap: 28 });
+        continue;
+      }
+      const maxLabelWidth = Math.max(
+        0,
+        ...group.map((entry) => {
+          const label = edgeLabelText(entry.edge);
+          return label ? edgeLabelWidth(label) : 0;
+        }),
+      );
+      const clearance = Math.max(38, maxLabelWidth / 2 + 14);
+      group.sort((left, right) => left.span - right.span || left.index - right.index);
+      group.forEach((entry, laneRank) => {
+        entry.laneRank = laneRank;
+        const distance = clearance + laneRank * 28;
+        if (side === "left") entry.laneCoordinate = minX - distance;
+        else if (side === "right") entry.laneCoordinate = maxX + distance;
+        else if (side === "top") entry.laneCoordinate = minY - distance;
+        else entry.laneCoordinate = maxY + distance;
+      });
+      sideLayouts.set(side, {
+        clearance,
+        count: group.length,
+        maxRank: group.length - 1,
+        gap: 28,
+      });
+    }
+
+    const mainOut = vertical ? "bottom" : "right";
+    const mainIn = vertical ? "top" : "left";
+    const buckets = new Map();
+    const addPort = (nodeId, side, entry, role) => {
+      if (!buckets.has(nodeId)) buckets.set(nodeId, new Map());
+      const sideMap = buckets.get(nodeId);
+      if (!sideMap.has(side)) sideMap.set(side, []);
+      const slot = { entry, role, side, fraction: 0.5 };
+      sideMap.get(side).push(slot);
+      if (role === "source") entry.sourceSlot = slot;
+      else entry.targetSlot = slot;
+    };
+    for (const entry of entries) {
+      if (entry.routeKind === "self") continue;
+      if (entry.routeKind === "adjacent") {
+        addPort(entry.edge.from, mainOut, entry, "source");
+        addPort(entry.edge.to, mainIn, entry, "target");
+      } else if (entry.routeMode === "side") {
+        addPort(entry.edge.from, entry.laneSide, entry, "source");
+        addPort(entry.edge.to, entry.laneSide, entry, "target");
+      } else {
+        addPort(entry.edge.from, mainOut, entry, "source");
+        addPort(entry.edge.to, mainIn, entry, "target");
+      }
+    }
+
+    const slotSortKey = (slot) => {
+      const { entry, role, side } = slot;
+      if (side === mainOut) {
+        if (entry.routeMode === "gutter") {
+          if (entry.routeKind === "back") {
+            return [100000 + entry.laneRank, entry.index];
+          }
+          if (entry.laneSide === "left" || entry.laneSide === "top") {
+            return [-100000 - entry.laneRank, entry.index];
+          }
+          return [100000 + entry.laneRank, entry.index];
+        }
+        return [
+          crossCenter(role === "source" ? entry.target : entry.source),
+          entry.index,
+        ];
+      }
+      if (side === mainIn) {
+        if (entry.routeMode === "gutter") {
+          if (entry.routeKind === "back") {
+            return [100000 + entry.laneRank, entry.index];
+          }
+          if (entry.laneSide === "left" || entry.laneSide === "top") {
+            return [-100000 - entry.laneRank, entry.index];
+          }
+          return [100000 + entry.laneRank, entry.index];
+        }
+        return [
+          crossCenter(role === "target" ? entry.source : entry.target),
+          entry.index,
+        ];
+      }
+      if (role === "source") {
+        return entry.routeKind === "back"
+          ? [-200000 + entry.laneRank, entry.index]
+          : [-190000 - entry.laneRank, entry.index];
+      }
+      return entry.routeKind === "long"
+        ? [-200000 + entry.laneRank, entry.index]
+        : [-190000 - entry.laneRank, entry.index];
+    };
+    for (const sideMap of buckets.values()) {
+      for (const slots of sideMap.values()) {
+        slots.sort((left, right) => {
+          const leftKey = slotSortKey(left);
+          const rightKey = slotSortKey(right);
+          return leftKey[0] - rightKey[0] || leftKey[1] - rightKey[1];
+        });
+        const fractions = sideFractions(slots.length);
+        slots.forEach((slot, index) => {
+          slot.fraction = fractions[index];
+        });
+      }
+    }
+    for (const entry of entries) {
+      if (entry.routeKind === "self") continue;
+      entry.sourcePort = nodeSidePoint(
+        entry.source,
+        entry.sourceSlot.side,
+        entry.sourceSlot.fraction,
+      );
+      entry.targetPort = nodeSidePoint(
+        entry.target,
+        entry.targetSlot.side,
+        entry.targetSlot.fraction,
+      );
+    }
+
+    const selfCounts = new Map();
+    for (const entry of entries) {
+      if (entry.routeKind !== "self") continue;
+      const count = selfCounts.get(entry.edge.from) || 0;
+      entry.selfIndex = count;
+      selfCounts.set(entry.edge.from, count + 1);
+    }
+
+    const gutterOffset = (entry, available) => {
+      const sideLayout = sideLayouts.get(entry.laneSide);
+      const maxRank = Math.max(0, sideLayout?.maxRank ?? entry.laneRank ?? 0);
+      const base = 10;
+      const span = Math.max(0, available - 8 - base);
+      const spacing = maxRank > 0 ? Math.min(8, span / maxRank) : 0;
+      return base + (maxRank - entry.laneRank) * spacing;
+    };
+
+    const geometries = [];
+    for (const entry of entries) {
+      const labelText = edgeLabelText(entry.edge);
+      let path = "";
+      let labelCandidates = [];
+      let boundsPoints = [];
+      let priority = 0;
+      if (entry.routeKind === "self") {
+        const source = entry.source;
+        const reach = vertical
+          ? 20 + entry.selfIndex * 10
+          : 42 + entry.selfIndex * 12;
+        const shoulderY = source.y + source.h * 0.34;
+        const topY = source.y - 26 - entry.selfIndex * 12;
+        const entryX = source.x + source.w * 0.74;
+        const points = [
+          { x: source.x + source.w, y: shoulderY },
+          { x: source.x + source.w + reach, y: shoulderY },
+          { x: source.x + source.w + reach, y: topY },
+          { x: entryX, y: topY },
+          { x: entryX, y: source.y },
+        ];
+        path = roundedOrthogonalPath(points, 11);
+        labelCandidates = polylineLabelCandidates(points, [2, 1]);
+        boundsPoints = points;
+        priority = 3;
+      } else if (entry.routeKind === "adjacent") {
+        const start = entry.sourcePort;
+        const end = entry.targetPort;
+        let straight = false;
+        if (vertical) {
+          straight = Math.abs(start.x - end.x) < 1.2;
+          if (straight) {
+            path = `M ${svgNumber(start.x)} ${svgNumber(start.y)} L ${svgNumber(end.x)} ${svgNumber(end.y)}`;
+            const fractions = [0.5, 0.36, 0.64, 0.24, 0.76, 0.15, 0.85];
+            labelCandidates = fractions.map((fraction) => ({
+              x: start.x + (end.x - start.x) * fraction,
+              y: start.y + (end.y - start.y) * fraction,
+            }));
+            boundsPoints = [start, end];
+          } else {
+            const delta = end.y - start.y;
+            const bend = Math.max(26, Math.abs(delta) * 0.5);
+            const direction = delta >= 0 ? 1 : -1;
+            const control1 = { x: start.x, y: start.y + direction * bend };
+            const control2 = { x: end.x, y: end.y - direction * bend };
+            path = [
+              `M ${svgNumber(start.x)} ${svgNumber(start.y)}`,
+              `C ${svgNumber(control1.x)} ${svgNumber(control1.y)}, ${svgNumber(control2.x)} ${svgNumber(control2.y)}, ${svgNumber(end.x)} ${svgNumber(end.y)}`,
+            ].join(" ");
+            const fractions =
+              entry.pairCount > 1 && entry.pairOccurrence % 2 === 1
+                ? [0.62, 0.5, 0.38, 0.72, 0.28, 0.82, 0.18]
+                : [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8];
+            labelCandidates = fractions.map((fraction) =>
+              cubicPoint(start, control1, control2, end, fraction),
+            );
+            boundsPoints = [start, control1, control2, end];
+          }
+        } else {
+          straight = Math.abs(start.y - end.y) < 1.2;
+          if (straight) {
+            path = `M ${svgNumber(start.x)} ${svgNumber(start.y)} L ${svgNumber(end.x)} ${svgNumber(end.y)}`;
+            const fractions = [0.5, 0.36, 0.64, 0.24, 0.76, 0.15, 0.85];
+            labelCandidates = fractions.map((fraction) => ({
+              x: start.x + (end.x - start.x) * fraction,
+              y: start.y + (end.y - start.y) * fraction,
+            }));
+            boundsPoints = [start, end];
+          } else {
+            const delta = end.x - start.x;
+            const bend = Math.max(26, Math.abs(delta) * 0.5);
+            const direction = delta >= 0 ? 1 : -1;
+            const control1 = { x: start.x + direction * bend, y: start.y };
+            const control2 = { x: end.x - direction * bend, y: end.y };
+            path = [
+              `M ${svgNumber(start.x)} ${svgNumber(start.y)}`,
+              `C ${svgNumber(control1.x)} ${svgNumber(control1.y)}, ${svgNumber(control2.x)} ${svgNumber(control2.y)}, ${svgNumber(end.x)} ${svgNumber(end.y)}`,
+            ].join(" ");
+            const fractions =
+              entry.pairCount > 1 && entry.pairOccurrence % 2 === 1
+                ? [0.62, 0.5, 0.38, 0.72, 0.28, 0.82, 0.18]
+                : [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8];
+            labelCandidates = fractions.map((fraction) =>
+              cubicPoint(start, control1, control2, end, fraction),
+            );
+            boundsPoints = [start, control1, control2, end];
+          }
+        }
+        priority = 0;
+      } else {
+        const start = entry.sourcePort;
+        const end = entry.targetPort;
+        const lane = entry.laneCoordinate;
+        let points;
+        if (entry.routeMode === "side") {
+          points = vertical
+            ? [
+                start,
+                { x: lane, y: start.y },
+                { x: lane, y: end.y },
+                end,
+              ]
+            : [
+                start,
+                { x: start.x, y: lane },
+                { x: end.x, y: lane },
+                end,
+              ];
+          labelCandidates = polylineLabelCandidates(points, [1]);
+          priority = entry.routeKind === "long" ? 1 : 2;
+        } else {
+          const sourceLayer = layerMetrics[entry.fromRank] || {
+            minMain: start.y,
+            maxMain: start.y,
+          };
+          const targetLayer = layerMetrics[entry.toRank] || {
+            minMain: end.y,
+            maxMain: end.y,
+          };
+          const nextLayer = layerMetrics[entry.fromRank + 1];
+          const previousLayer = layerMetrics[entry.toRank - 1];
+          const departureGap = nextLayer
+            ? Math.max(24, nextLayer.minMain - sourceLayer.maxMain)
+            : 30;
+          const arrivalGap = previousLayer
+            ? Math.max(24, targetLayer.minMain - previousLayer.maxMain)
+            : 30;
+          const departureMain =
+            sourceLayer.maxMain + gutterOffset(entry, departureGap);
+          const arrivalMain =
+            targetLayer.minMain - gutterOffset(entry, arrivalGap);
+          points = vertical
+            ? [
+                start,
+                { x: start.x, y: departureMain },
+                { x: lane, y: departureMain },
+                { x: lane, y: arrivalMain },
+                { x: end.x, y: arrivalMain },
+                end,
+              ]
+            : [
+                start,
+                { x: departureMain, y: start.y },
+                { x: departureMain, y: lane },
+                { x: arrivalMain, y: lane },
+                { x: arrivalMain, y: end.y },
+                end,
+              ];
+          labelCandidates = polylineLabelCandidates(points, [2]);
+          priority = entry.routeKind === "long" ? 1 : 2;
+        }
+        path = roundedOrthogonalPath(points, 13);
+        boundsPoints = points;
+      }
+      const geometry = {
+        edge: entry.edge,
+        entry,
+        path,
+        labelText,
+        labelCandidates,
+        label: null,
+        boundsPoints,
+        priority,
+      };
+      geometries.push(geometry);
+      result.set(entry.edge.id, geometry);
+    }
+
+    const occupied = [];
+    for (const position of positions.values()) {
+      occupied.push({
+        minX: position.x - 5,
+        minY: position.y - 5,
+        maxX: position.x + position.w + 5,
+        maxY: position.y + position.h + 5,
+      });
+    }
+    const labelOrder = geometries
+      .filter((geometry) => geometry.labelText)
+      .sort((left, right) => left.priority - right.priority || left.entry.index - right.entry.index);
+    for (const geometry of labelOrder) {
+      const width = edgeLabelWidth(geometry.labelText);
+      const height = 20;
+      let chosen = geometry.labelCandidates[0] || { x: 0, y: 0 };
+      for (const candidate of geometry.labelCandidates) {
+        const bounds = {
+          minX: candidate.x - width / 2 - 3,
+          minY: candidate.y - height / 2 - 3,
+          maxX: candidate.x + width / 2 + 3,
+          maxY: candidate.y + height / 2 + 3,
+        };
+        if (!occupied.some((rect) => rectsIntersect(bounds, rect))) {
+          chosen = candidate;
+          break;
+        }
+      }
+      geometry.label = {
+        x: chosen.x,
+        y: chosen.y,
+        width,
+        height,
+      };
+      occupied.push({
+        minX: chosen.x - width / 2 - 4,
+        minY: chosen.y - height / 2 - 4,
+        maxX: chosen.x + width / 2 + 4,
+        maxY: chosen.y + height / 2 + 4,
+      });
+    }
+
+    let contentMinX = minX;
+    let contentMinY = minY;
+    let contentMaxX = maxX;
+    let contentMaxY = maxY;
+    for (const geometry of geometries) {
+      for (const point of geometry.boundsPoints) {
+        contentMinX = Math.min(contentMinX, point.x);
+        contentMinY = Math.min(contentMinY, point.y);
+        contentMaxX = Math.max(contentMaxX, point.x);
+        contentMaxY = Math.max(contentMaxY, point.y);
+      }
+      if (geometry.label) {
+        contentMinX = Math.min(contentMinX, geometry.label.x - geometry.label.width / 2);
+        contentMinY = Math.min(contentMinY, geometry.label.y - geometry.label.height / 2);
+        contentMaxX = Math.max(contentMaxX, geometry.label.x + geometry.label.width / 2);
+        contentMaxY = Math.max(contentMaxY, geometry.label.y + geometry.label.height / 2);
+      }
+    }
+    state.contentBounds = {
+      minX: contentMinX - 4,
+      minY: contentMinY - 4,
+      maxX: contentMaxX + 4,
+      maxY: contentMaxY + 4,
+      width: contentMaxX - contentMinX + 8,
+      height: contentMaxY - contentMinY + 8,
+    };
+    state.edgeGeometries = result;
+    return result;
   }
 
   function renderEdges() {
     const graph = currentGraph();
     if (!graph) return;
     refs.edgesLayer.innerHTML = "";
-    const pairTotals = new Map();
+    const geometries = computeEdgeGeometries(graph);
     for (const edge of graph.edges) {
-      const key = `${edge.from}|${edge.to}`;
-      pairTotals.set(key, (pairTotals.get(key) || 0) + 1);
-    }
-    const seen = new Map();
-    for (const edge of graph.edges) {
-      const key = `${edge.from}|${edge.to}`;
-      const occurrence = seen.get(key) || 0;
-      seen.set(key, occurrence + 1);
-      const geometry = edgeGeometry(edge, occurrence, pairTotals.get(key) || 1);
+      const geometry = geometries.get(edge.id);
       if (!geometry) continue;
       const group = createSvg("g", {
         class: "edge-group",
@@ -1551,13 +2632,11 @@
           d: geometry.path,
         }),
       );
-      const label = edgeLabelText(edge);
-      if (label) {
-        const width = Math.max(30, label.length * 6 + 18);
-        const height = 20;
+      if (geometry.label) {
+        const { width, height, x, y } = geometry.label;
         const labelGroup = createSvg("g", {
           class: "edge-label",
-          transform: `translate(${geometry.labelX - width / 2} ${geometry.labelY - height / 2})`,
+          transform: `translate(${svgNumber(x - width / 2)} ${svgNumber(y - height / 2)})`,
         });
         labelGroup.append(
           createSvg("rect", {
@@ -1573,7 +2652,7 @@
           y: 13.4,
           "text-anchor": "middle",
         });
-        text.textContent = label;
+        text.textContent = geometry.labelText;
         labelGroup.append(text);
         group.append(labelGroup);
       }
@@ -1586,12 +2665,22 @@
     if (!graph) return;
     refs.nodesLayer.innerHTML = "";
     renderEdges();
+    const nodeDiagnostics = nodeDiagnosticMap(graph);
     let sequence = 0;
     for (const node of graph.nodes) {
       const position = state.positions.get(node.id);
       if (!position) continue;
       const synthetic = node.kind === "entry" || node.kind === "exit";
-      refs.nodesLayer.append(renderNode(node, position, graph, synthetic ? 0 : sequence, animate));
+      refs.nodesLayer.append(
+        renderNode(
+          node,
+          position,
+          graph,
+          synthetic ? 0 : sequence,
+          animate,
+          nodeDiagnostics.get(node.id) || [],
+        ),
+      );
       if (!synthetic) sequence += 1;
     }
     applyVisibilityClasses();
@@ -1606,6 +2695,7 @@
 
   function graphBounds() {
     if (!state.positions.size) return null;
+    if (state.contentBounds) return state.contentBounds;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -1624,14 +2714,14 @@
     if (!bounds) return;
     const rect = refs.stage.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
-    const paddingX = Math.max(64, rect.width * 0.08);
-    const paddingTop = 74;
-    const paddingBottom = 64;
+    const paddingX = Math.max(28, Math.min(64, rect.width * 0.07));
+    const paddingTop = 64;
+    const paddingBottom = 56;
     const availableWidth = Math.max(100, rect.width - paddingX * 2);
     const availableHeight = Math.max(100, rect.height - paddingTop - paddingBottom);
     const scale = Math.min(
       1.25,
-      Math.max(0.34, Math.min(availableWidth / bounds.width, availableHeight / bounds.height)),
+      Math.max(0.24, Math.min(availableWidth / bounds.width, availableHeight / bounds.height)),
     );
     state.viewport = {
       scale,
@@ -2165,6 +3255,16 @@
     const nodeLabel = displayNodeLabel(node, node.id);
     const reads = node.reads || [];
     const writes = node.writes || [];
+    const nodeDiagnostics =
+      nodeDiagnosticMap(graph, { includeInfo: true }).get(node.id) || [];
+    const nodeDiagnosticItems = nodeDiagnostics
+      .map(
+        (item) => `
+          <li class="diagnostic-item ${escapeHtml(item.severity)}">
+            <div class="diagnostic-button">${diagnosticCopy(item)}</div>
+          </li>`,
+      )
+      .join("");
     const connectionRows = [
       ...incoming.map((edge) => edgeRow(edge, graph, "in")),
       ...outgoing.map((edge) => edgeRow(edge, graph, "out")),
@@ -2190,6 +3290,14 @@
             : ""
         }
       </div>
+      ${
+        nodeDiagnosticItems
+          ? `<section class="inspector-section node-diagnostic-section">
+              <h3 class="section-label">${escapeHtml(t("node.checks"))} · ${nodeDiagnostics.length}</h3>
+              <ul class="diagnostic-list">${nodeDiagnosticItems}</ul>
+            </section>`
+          : ""
+      }
       <section class="inspector-section">
         <h3 class="section-label">${escapeHtml(t("focus.definition"))}</h3>
         <dl class="info-grid">
@@ -2334,9 +3442,10 @@
     const items = diagnostics
       .map((item) => {
         const source = item.source;
-        const clickable = item.nodeId || source;
-        const attrs = item.nodeId
-          ? `data-diagnostic-node="${escapeHtml(item.nodeId)}"`
+        const diagnosticNode = item.nodeId || item.relatedNodeIds?.[0] || null;
+        const clickable = diagnosticNode || source;
+        const attrs = diagnosticNode
+          ? `data-diagnostic-node="${escapeHtml(diagnosticNode)}"`
           : source
             ? `data-reveal-path="${escapeHtml(source.path)}" data-reveal-line="${source.line}" data-reveal-column="${source.column}"`
             : "";
@@ -3032,7 +4141,7 @@
     const fontMono = color("--ta-font-mono") || "monospace";
     const style = `
       .dot-grid { display:none }
-      .node-card { fill:${color("--ta-panel-strong")}; stroke:${color("--ta-border")}; stroke-width:1.5; }
+      .node-card { fill:${color("--ta-panel-strong")}; stroke:${color("--ta-border")}; stroke-width:1.25; }
       .node-group[data-kind="entry"] .node-card { fill:${color("--ta-teal")}; stroke:${color("--ta-teal")}; }
       .node-group[data-kind="exit"] .node-card { fill:${color("--ta-rose")}; stroke:${color("--ta-rose")}; }
       .node-group[data-kind="missing"] .node-card { fill:${color("--ta-red-soft")}; stroke:${color("--ta-red")}; stroke-dasharray:5 4; }
@@ -3042,22 +4151,44 @@
       .node-group[data-kind="tool"] .node-stripe { fill:${color("--ta-cyan")}; }
       .node-group[data-kind="dynamic"] .node-stripe { fill:${color("--ta-amber")}; opacity:.55; }
       .node-group[data-kind="missing"] .node-stripe { fill:${color("--ta-red")}; }
-      .node-index-bg { fill:${color("--ta-panel-muted")}; stroke:${color("--ta-border")}; }
-      .node-group[data-kind="entry"] .node-index-bg,.node-group[data-kind="exit"] .node-index-bg { fill:rgba(255,255,255,.16); stroke:rgba(255,255,255,.28); }
-      .node-index-text { fill:${color("--ta-muted")}; font:700 9px ${fontMono}; }
+      .node-group[data-issue="warning"] .node-card { stroke:${color("--ta-amber")}; stroke-width:1.55; }
+      .node-group[data-issue="error"] .node-card { stroke:${color("--ta-red")}; stroke-width:1.65; }
+      .node-index-text { fill:${color("--ta-faint")}; font:700 9.2px ${fontMono}; letter-spacing:.03em; }
       .node-group[data-kind="entry"] .node-index-text,.node-group[data-kind="exit"] .node-index-text { fill:#fff; }
-      .node-label { fill:${color("--ta-ink")}; font:700 12.5px ${fontUi}; }
+      .node-label { fill:${color("--ta-ink")}; font:700 13px ${fontUi}; letter-spacing:-.01em; }
       .node-group[data-kind="entry"] .node-label,.node-group[data-kind="exit"] .node-label { fill:#fff; }
-      .node-callable { fill:${color("--ta-muted")}; font:9.4px ${fontMono}; }
+      .node-callable { fill:${color("--ta-muted")}; font:9.2px ${fontMono}; }
       .node-group[data-kind="entry"] .node-callable,.node-group[data-kind="exit"] .node-callable { fill:#fff; }
-      .node-pill-bg { fill:${color("--ta-panel-muted")}; }
-      .node-pill-text { fill:${color("--ta-muted")}; font:600 8.2px ${fontMono}; }
+      .node-divider { stroke:${color("--ta-border")}; stroke-width:1; opacity:.62; }
+      .node-group[data-issue="warning"] .node-divider { stroke:${color("--ta-amber")}; opacity:.48; }
+      .node-group[data-issue="error"] .node-divider { stroke:${color("--ta-red")}; opacity:.5; }
+      .node-meta-dot { fill:${color("--ta-muted")}; }
+      .node-meta-dot.tone-read { fill:${color("--ta-indigo")}; }
+      .node-meta-dot.tone-write { fill:${color("--ta-teal")}; }
+      .node-meta-dot.tone-branch { fill:${color("--ta-amber")}; }
+      .node-meta-dot.tone-subgraph { fill:${color("--ta-cyan")}; }
+      .node-meta-dot.tone-warning { fill:${color("--ta-amber")}; }
+      .node-meta-dot.tone-error { fill:${color("--ta-red")}; }
+      .node-meta-text { fill:${color("--ta-muted")}; font:600 8.35px ${fontUi}; }
+      .node-issue-bg { fill:${color("--ta-amber")}; fill-opacity:.1; }
+      .node-group[data-issue="error"] .node-issue-bg { fill:${color("--ta-red")}; fill-opacity:.1; }
+      .node-issue-icon-ring { fill:${color("--ta-amber")}; fill-opacity:.14; stroke:${color("--ta-amber")}; stroke-width:1; }
+      .node-group[data-issue="error"] .node-issue-icon-ring { fill:${color("--ta-red")}; stroke:${color("--ta-red")}; }
+      .node-issue-mark { fill:${color("--ta-amber")}; font:800 8.5px ${fontUi}; }
+      .node-group[data-issue="error"] .node-issue-mark { fill:${color("--ta-red")}; }
+      .node-issue-copy { font-family:${fontUi}; }
+      .node-issue-label { fill:${color("--ta-amber")}; font-size:9px; font-weight:700; }
+      .node-group[data-issue="error"] .node-issue-label { fill:${color("--ta-red")}; }
+      .node-issue-separator { fill:${color("--ta-faint")}; font-size:8.7px; font-weight:500; }
+      .node-issue-reason { fill:${color("--ta-ink-soft")}; font-size:8.7px; font-weight:500; }
+      .node-issue-more { fill:${color("--ta-amber")}; font:700 7.8px ${fontMono}; }
+      .node-group[data-issue="error"] .node-issue-more { fill:${color("--ta-red")}; }
       .node-kind-glyph { fill:none; stroke:${color("--ta-ink-soft")}; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
       .node-group[data-kind="router"] .node-kind-glyph { stroke:${color("--ta-amber")}; }
       .node-group[data-kind="tool"] .node-kind-glyph { stroke:${color("--ta-cyan")}; }
       .node-group[data-kind="dynamic"] .node-kind-glyph,.node-group[data-kind="missing"] .node-kind-glyph { stroke:${color("--ta-red")}; }
       .node-group[data-kind="entry"] .node-kind-glyph,.node-group[data-kind="exit"] .node-kind-glyph { stroke:#fff; }
-      .edge-path { fill:none; stroke-width:1.8; stroke-linecap:round; }
+      .edge-path { fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
       .edge-group[data-kind="direct"] .edge-path { stroke:${color("--ta-teal")}; marker-end:url(#arrowDirect); }
       .edge-group[data-kind="conditional"] .edge-path { stroke:${color("--ta-amber")}; stroke-dasharray:6 5; marker-end:url(#arrowConditional); }
       .edge-label-bg { fill:${color("--ta-panel-strong")}; stroke:${color("--ta-border")}; }
@@ -3080,8 +4211,8 @@
         <marker id="arrowConditional" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1.5 8.8 5 1 8.5Z" fill="${color("--ta-amber")}"/></marker>
       </defs>
       <rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${color("--ta-bg")}"/>
-      <text x="${x + 30}" y="${y + 38}" fill="${color("--ta-ink")}" font-family="${fontDisplay}" font-size="24" font-weight="600">${escapeHtml(heading)}</text>
-      <text x="${x + 30}" y="${y + 61}" fill="${color("--ta-muted")}" font-family="${fontMono}" font-size="11">${escapeHtml(subtitle)}</text>
+      <text x="${x + 30}" y="${y + 38}" fill="${color("--ta-ink")}" font-family="${escapeHtml(fontDisplay)}" font-size="24" font-weight="600">${escapeHtml(heading)}</text>
+      <text x="${x + 30}" y="${y + 61}" fill="${color("--ta-muted")}" font-family="${escapeHtml(fontMono)}" font-size="11">${escapeHtml(subtitle)}</text>
       <g>${inner}</g>
     </svg>`;
   }

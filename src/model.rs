@@ -182,6 +182,9 @@ pub struct Diagnostic {
     pub certainty: String,
     pub graph_id: Option<String>,
     pub node_id: Option<String>,
+    /// Additional nodes involved in a graph-level diagnostic, such as a closed loop.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related_node_ids: Vec<String>,
     pub edge_id: Option<String>,
     pub source: Option<SourceRef>,
 }
@@ -195,6 +198,7 @@ impl Diagnostic {
             certainty: "informational".into(),
             graph_id: None,
             node_id: None,
+            related_node_ids: Vec::new(),
             edge_id: None,
             source: None,
         }
@@ -218,6 +222,20 @@ impl Diagnostic {
 
     pub fn on_node(mut self, node_id: impl Into<String>) -> Self {
         self.node_id = Some(node_id.into());
+        self
+    }
+
+    pub fn related_to_nodes<I, S>(mut self, node_ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for node_id in node_ids {
+            let node_id = node_id.into();
+            if !self.related_node_ids.contains(&node_id) {
+                self.related_node_ids.push(node_id);
+            }
+        }
         self
     }
 

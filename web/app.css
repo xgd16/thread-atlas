@@ -345,6 +345,7 @@ select:focus-visible,
   justify-content: center;
   gap: 6px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .button svg {
@@ -665,6 +666,7 @@ select:focus-visible,
   fill: none;
   stroke-width: 1.8;
   stroke-linecap: round;
+  stroke-linejoin: round;
   opacity: 0.9;
   transition:
     opacity 160ms ease,
@@ -744,25 +746,13 @@ select:focus-visible,
 .node-card {
   fill: var(--ta-panel-strong);
   stroke: var(--ta-border);
-  stroke-width: 1.4;
+  stroke-width: 1.25;
   filter: drop-shadow(0 5px 9px var(--ta-shadow));
   transition:
     stroke 150ms ease,
     stroke-width 150ms ease,
     fill 150ms ease,
     filter 150ms ease;
-}
-
-.node-group:hover .node-card {
-  stroke: var(--ta-border-strong);
-  filter: drop-shadow(0 8px 14px var(--ta-shadow-strong));
-}
-
-.node-group:focus-visible .node-card,
-.node-group.selected .node-card {
-  stroke: var(--ta-focus);
-  stroke-width: 2.4;
-  filter: drop-shadow(0 8px 16px color-mix(in srgb, var(--ta-focus) 25%, transparent));
 }
 
 .node-stripe {
@@ -835,22 +825,42 @@ select:focus-visible,
   stroke: var(--ta-red);
 }
 
-.node-index-bg {
-  fill: var(--ta-panel-muted);
-  stroke: var(--ta-border);
+.node-group[data-issue="warning"] .node-card {
+  stroke: color-mix(in srgb, var(--ta-amber) 72%, var(--ta-border));
+  stroke-width: 1.55;
 }
 
-.node-group[data-kind="entry"] .node-index-bg,
-.node-group[data-kind="exit"] .node-index-bg {
-  fill: rgba(255, 255, 255, 0.16);
-  stroke: rgba(255, 255, 255, 0.28);
+.node-group[data-issue="error"] .node-card {
+  stroke: color-mix(in srgb, var(--ta-red) 78%, var(--ta-border));
+  stroke-width: 1.65;
+}
+
+.node-group:hover .node-card {
+  stroke: var(--ta-border-strong);
+  filter: drop-shadow(0 7px 12px var(--ta-shadow-strong));
+}
+
+.node-group[data-issue="warning"]:hover .node-card {
+  stroke: var(--ta-amber);
+}
+
+.node-group[data-issue="error"]:hover .node-card {
+  stroke: var(--ta-red);
+}
+
+.node-group:focus-visible .node-card,
+.node-group.selected .node-card {
+  stroke: var(--ta-focus);
+  stroke-width: 2.2;
+  filter: drop-shadow(0 8px 16px color-mix(in srgb, var(--ta-focus) 25%, transparent));
 }
 
 .node-index-text {
-  fill: var(--ta-muted);
+  fill: var(--ta-faint);
   font-family: var(--ta-font-mono);
-  font-size: 9px;
+  font-size: 9.2px;
   font-weight: 700;
+  letter-spacing: 0.03em;
 }
 
 .node-group[data-kind="entry"] .node-index-text,
@@ -861,25 +871,138 @@ select:focus-visible,
 .node-label {
   fill: var(--ta-ink);
   font-family: var(--ta-font-ui);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
+  letter-spacing: -0.01em;
 }
 
 .node-callable {
   fill: var(--ta-muted);
   font-family: var(--ta-font-mono);
-  font-size: 9.4px;
+  font-size: 9.2px;
 }
 
-.node-pill-bg {
-  fill: var(--ta-panel-muted);
+.node-divider {
+  stroke: var(--ta-border);
+  stroke-width: 1;
+  opacity: 0.62;
+  pointer-events: none;
 }
 
-.node-pill-text {
+.node-group[data-issue="warning"] .node-divider {
+  stroke: var(--ta-amber);
+  opacity: 0.48;
+}
+
+.node-group[data-issue="error"] .node-divider {
+  stroke: var(--ta-red);
+  opacity: 0.5;
+}
+
+.node-meta-dot {
   fill: var(--ta-muted);
-  font-family: var(--ta-font-mono);
-  font-size: 8.2px;
+}
+
+.node-meta-dot.tone-read {
+  fill: var(--ta-indigo);
+}
+
+.node-meta-dot.tone-write {
+  fill: var(--ta-teal);
+}
+
+.node-meta-dot.tone-branch {
+  fill: var(--ta-amber);
+}
+
+.node-meta-dot.tone-subgraph {
+  fill: var(--ta-cyan);
+}
+
+.node-meta-dot.tone-warning {
+  fill: var(--ta-amber);
+}
+
+.node-meta-dot.tone-error {
+  fill: var(--ta-red);
+}
+
+.node-meta-text {
+  fill: var(--ta-muted);
+  font-family: var(--ta-font-ui);
+  font-size: 8.35px;
   font-weight: 600;
+}
+
+.node-issue-bg {
+  fill: var(--ta-amber);
+  fill-opacity: 0.1;
+  pointer-events: none;
+}
+
+.node-group[data-issue="error"] .node-issue-bg {
+  fill: var(--ta-red);
+  fill-opacity: 0.1;
+}
+
+.node-issue-icon-ring {
+  fill: var(--ta-amber);
+  fill-opacity: 0.14;
+  stroke: var(--ta-amber);
+  stroke-width: 1;
+}
+
+.node-group[data-issue="error"] .node-issue-icon-ring {
+  fill: var(--ta-red);
+  stroke: var(--ta-red);
+}
+
+.node-issue-mark {
+  fill: var(--ta-amber);
+  font-family: var(--ta-font-ui);
+  font-size: 8.5px;
+  font-weight: 800;
+}
+
+.node-group[data-issue="error"] .node-issue-mark {
+  fill: var(--ta-red);
+}
+
+.node-issue-copy {
+  font-family: var(--ta-font-ui);
+}
+
+.node-issue-label {
+  fill: var(--ta-amber);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.node-group[data-issue="error"] .node-issue-label {
+  fill: var(--ta-red);
+}
+
+.node-issue-separator {
+  fill: var(--ta-faint);
+  font-size: 8.7px;
+  font-weight: 500;
+}
+
+.node-issue-reason {
+  fill: var(--ta-ink-soft);
+  font-size: 8.7px;
+  font-weight: 500;
+}
+
+.node-issue-more {
+  fill: var(--ta-amber);
+  font-family: var(--ta-font-mono);
+  font-size: 7.8px;
+  font-weight: 700;
+}
+
+.node-group[data-issue="error"] .node-issue-more {
+  fill: var(--ta-red);
 }
 
 .node-kind-glyph {
@@ -985,6 +1108,18 @@ select:focus-visible,
   height: 8px;
   border-radius: 3px;
   background: var(--ta-amber);
+}
+
+.legend-issue {
+  width: 14px;
+  height: 9px;
+  border: 1px solid color-mix(in srgb, var(--ta-amber) 70%, var(--ta-border));
+  border-radius: 4px;
+  background: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--ta-amber) 16%, transparent) 43%,
+    transparent 43%
+  );
 }
 
 .stage-note {

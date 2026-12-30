@@ -25,7 +25,7 @@ Thread Atlas is a LangGraph workflow explorer for [OpenIDEA](https://github.com/
 - **Path exploration**: Choose any start and end node to inspect the shortest route, a bounded set of simple routes, and detected loops.
 - **State lens**: Highlights only the nodes and edges that read or write a selected state field.
 - **Route rehearsal**: Walks the static graph without executing Python, allowing conditional branch selection, step-forward, step-back, and reset.
-- **Structural checks and coverage**: Reports unreachable nodes, dead ends, nodes that cannot reach END, closed cycles, possible undeclared state writes, dynamic branches, external callables, and idle fields, with construction locations and certain/possible confidence.
+- **Structural checks and coverage**: Conservatively propagates provable integer state ranges, initial values, and node updates in addition to topology. Reports unreachable conditional branches and nodes, dead ends, routes that cannot reach END, closed cycles, possible undeclared state writes, dynamic branches, external callables, and idle fields, with construction locations and certain/possible confidence. Node-scoped findings appear directly on graph cards with severity styling, finding type, and a reason summary; click a node for the complete diagnostics.
 - **Focus profile**: Inspects node callables, docstrings, definition file/line, neighbors, state reads/writes, and notes.
 - **Export**: Saves the map as SVG, 2× PNG, or portable analysis JSON.
 - **Snapshots and traces**: Compares node, edge, and state changes across edits, and overlays local JSON/JSONL traces with observed paths, loops, errors, durations, and runtime-only edges.
@@ -94,7 +94,7 @@ After each change, run `openidea-plugin build` and reload the plugin from disk.
 In OpenIDEA, open **Settings › Plugins**, use the gear menu, choose **Install Plugin from Disk…**, and select this directory. You can also pack it first:
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.2.0.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.3.0.oiplugin
 ```
 
 Build artifacts under `dist/` (`plugin.wasm`, `.oiplugin` packages) are not committed and are ignored by `.gitignore`.
@@ -107,7 +107,7 @@ The repository ships [`.github/workflows/release.yml`](.github/workflows/release
 
 1. checks out the release tag and installs the Rust toolchain plus `openidea-plugin 0.1.63`;
 2. runs `cargo test`, `node --check`, `openidea-plugin build`, and `openidea-plugin check`;
-3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.2.0`);
+3. verifies that the tag matches the version in `plugin.toml` (tags use `v<version>`, for example `v0.3.0`);
 4. signs the package with the publisher key stored in the repository's `OPENIDEA_SIGNING_KEY` secret (recorded in `SIGNATURE.json`);
 5. packs `<id>-<version>.oiplugin` with `SHA256SUMS` and uploads both to the Release.
 
@@ -323,7 +323,22 @@ thread-atlas/
 ├─ src/
 │  ├─ lib.rs                    # Commands, view messages, source navigation, locale handling
 │  ├─ model.rs                  # Analysis model sent to the web view
-│  └─ parser.rs                 # LangGraph parser, cross-file resolution, diagnostics
+│  └─ parser/
+│     ├─ mod.rs                 # Public analyze API and pipeline orchestration
+│     ├─ python_syntax.rs       # Python text slicing, indentation, expression helpers
+│     ├─ python_schema.rs       # Imports, definitions, state schemas, and Unit model
+│     ├─ resolver.rs            # Callable and cross-file symbol resolution
+│     ├─ graph_builder.rs       # Loop/builder expansion and GraphDraft
+│     ├─ graph_methods.rs       # Builder method chains and add_node/add_edge handling
+│     ├─ graph_model.rs         # GraphDraft → GraphModel materialization
+│     ├─ conditional_routes.rs  # path_map, Send/Command, and Literal target inference
+│     ├─ state_access.rs        # State field read/write scanning
+│     ├─ state_domain.rs        # Integer intervals, predicates, reachability data
+│     ├─ state_transfer.rs      # Node transfers, initial values, expression evaluation
+│     ├─ state_router.rs        # Router guard-condition parsing
+│     ├─ state_reachability.rs  # State-aware reachability and dead-branch analysis
+│     ├─ diagnostics.rs         # Topology reachability, terminal, closed-loop checks
+│     └─ tests.rs               # Parser and diagnostic regression tests
 ├─ web/
 │  ├─ index.html                # Tool window structure and accessibility labels
 │  ├─ i18n.js                   # English and Chinese UI catalogs
@@ -378,7 +393,7 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.2.0.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.3.0.oiplugin
    ```
 
 3. **Automated release**: publishing a GitHub Release for a `v<version>` tag triggers `.github/workflows/release.yml`, which builds, signs with `OPENIDEA_SIGNING_KEY`, and uploads `xgd16.thread-atlas-<version>.oiplugin` plus `SHA256SUMS`.
@@ -388,8 +403,8 @@ The plugin is published under the publisher id `xgd16` with the plugin id `xgd16
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.2.0"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.2.0/xgd16.thread-atlas-0.2.0.oiplugin"
+   version = "0.3.0"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.3.0/xgd16.thread-atlas-0.3.0.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 

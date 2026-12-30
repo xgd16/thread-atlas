@@ -1,5 +1,6 @@
 {
   "Explore project LangGraph workflows with pinned maps, subgraphs, path checks, snapshot comparison, and local trace overlays.": "探索项目级 LangGraph 工作流，支持固定图谱、子图、路径检查、快照比较和本地运行轨迹叠加。",
+  "0.3.0 — state-aware unreachable-branch checks, nested return-mapping parsing fix, node-scoped diagnostics on graph cards, modular parser, and crossing-reduced graph layout with dedicated edge lanes and collision-aware labels.": "0.3.0 — 新增状态感知的不可达分支检查，修复嵌套返回映射解析，节点异常直接显示在图谱卡片中，拆分解析器模块，并重构为交叉更少、拥有独立连线通道和标签避让的图谱布局。",
   "0.2.0 — project workflow catalog, pinned workflows, expandable subgraphs, builder/factory expansion, path exploration, path-aware checks, snapshot comparison, and local trace overlay. 0.1.3 — narrow-panel layout improvements.": "0.2.0 — 新增项目工作流目录、固定工作流、可展开子图、构建函数展开、路径探索、路径检查、快照比较和本地轨迹叠加。0.1.3 — 窄面板布局改进。",
   "Open LangGraph Workflow Map with Thread Atlas": "用 Thread Atlas 查看 LangGraph 工作流图谱",
   "Refresh Current LangGraph Workflow with Thread Atlas": "用 Thread Atlas 刷新当前 LangGraph 工作流",

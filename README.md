@@ -25,7 +25,7 @@ Thread Atlas 是一个面向 [OpenIDEA](https://github.com/l0ng-ai/openidea) 的
 - **路径探索**：选择任意起点和终点，查看最短路线、有上限的全部简单路线，以及检测到的回环。
 - **状态透镜**：选择一个状态字段后，只突出读取或写入该字段的节点与相关边。
 - **路线演练**：不执行 Python，只按图结构从 Start 手动选择条件分支并前进/后退，用于检查可达路径和回环。
-- **结构检查与解析覆盖**：报告不可达节点、死路、无法到达终点、封闭回环、可能未声明的状态写入、动态分支、外部 callable 和闲置状态字段；同时显示构图来源和解析置信度。
+- **结构检查与解析覆盖**：除拓扑检查外，还会保守传播可证明的整数状态范围、初值和节点更新；报告永远无法命中的条件分支、不可达节点、死路、无法到达终点、封闭回环、可能未声明的状态写入、动态分支、外部 callable 和闲置状态字段，并显示构图来源与解析置信度。节点级异常会直接标在画布卡片中，展示异常类别与原因摘要；点击节点可查看完整诊断。
 - **焦点剖面**：查看节点 callable、docstring、定义文件/行号、邻接关系、状态读写和备注。
 - **导出**：保存为 SVG、2× PNG 或可移植分析 JSON。
 - **快照与运行轨迹**：比较修改前后的节点、路线和状态字段；也可导入本地 JSON/JSONL 轨迹，叠加实际路径、回环、错误、耗时和静态图缺失的运行边。
@@ -94,7 +94,7 @@ openidea-plugin link
 在 OpenIDEA 的 **设置 › 插件** 齿轮菜单中选择 **从磁盘安装插件…**，选择本目录即可。也可以先打包：
 
 ```sh
-openidea-plugin pack . --out dist/xgd16.thread-atlas-0.2.0.oiplugin
+openidea-plugin pack . --out dist/xgd16.thread-atlas-0.3.0.oiplugin
 ```
 
 `dist/` 下的构建产物（`plugin.wasm`、`.oiplugin` 包）不会提交到仓库，已在 `.gitignore` 中忽略。
@@ -107,7 +107,7 @@ openidea-plugin pack . --out dist/xgd16.thread-atlas-0.2.0.oiplugin
 
 1. 检出对应 tag，安装 Rust 工具链与 `openidea-plugin 0.1.63`；
 2. 运行 `cargo test`、`node --check`、`openidea-plugin build` 与 `openidea-plugin check`；
-3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.2.0`）；
+3. 校验 tag 与 `plugin.toml` 中的版本一致（tag 为 `v<version>`，例如 `v0.3.0`）；
 4. 使用仓库 Secret `OPENIDEA_SIGNING_KEY` 中的发布者密钥为插件包签名（写入 `SIGNATURE.json`）；
 5. 生成 `<id>-<version>.oiplugin` 与 `SHA256SUMS`，并上传到该 Release。
 
@@ -323,7 +323,22 @@ thread-atlas/
 ├─ src/
 │  ├─ lib.rs                    # 插件命令、视图消息、代码跳转、MockHost 测试
 │  ├─ model.rs                  # 序列化给网页的分析模型
-│  └─ parser.rs                 # LangGraph 静态解析器、跨文件解析、诊断
+│  └─ parser/
+│     ├─ mod.rs                 # 解析总流程与公共 analyze API
+│     ├─ python_syntax.rs       # Python 文本切片、缩进与表达式工具
+│     ├─ python_schema.rs       # 导入、定义、状态 Schema 与 Unit 模型
+│     ├─ resolver.rs            # callable 与跨文件符号解析
+│     ├─ graph_builder.rs       # loop/builder 展开与 GraphDraft
+│     ├─ graph_methods.rs       # 构建方法链与 add_node/add_edge 处理
+│     ├─ graph_model.rs         # GraphDraft → GraphModel 与节点/边物化
+│     ├─ conditional_routes.rs  # path_map、Send/Command 与 Literal 目标推断
+│     ├─ state_access.rs        # 状态字段读写扫描
+│     ├─ state_domain.rs        # 整数区间、谓词与可达性数据模型
+│     ├─ state_transfer.rs      # 节点状态转移、初值与表达式求值
+│     ├─ state_router.rs        # 路由函数条件守卫解析
+│     ├─ state_reachability.rs  # 状态感知的可达性与不可达分支分析
+│     ├─ diagnostics.rs         # 拓扑可达、终点与封闭回环检查
+│     └─ tests.rs               # 解析器与诊断回归测试
 ├─ web/
 │  ├─ index.html                # 工具窗口结构与无障碍标注
 │  ├─ i18n.js                   # 工具窗口的中英文词典与语言规范化
@@ -378,7 +393,7 @@ cargo run --example dump_analysis -- samples/subgraph_builder.py
    ```sh
    openidea-plugin build
    openidea-plugin pack . --key xgd16.key --publisher xgd16
-   shasum -a 256 xgd16.thread-atlas-0.2.0.oiplugin
+   shasum -a 256 xgd16.thread-atlas-0.3.0.oiplugin
    ```
 
 3. **自动发布**：发布 `v<version>` 的 GitHub Release 后，`.github/workflows/release.yml` 会自动构建、使用 `OPENIDEA_SIGNING_KEY` 签名，并上传 `xgd16.thread-atlas-<version>.oiplugin` 与 `SHA256SUMS`。
@@ -388,8 +403,8 @@ cargo run --example dump_analysis -- samples/subgraph_builder.py
    repository = "https://github.com/xgd16/thread-atlas"
 
    [[versions]]
-   version = "0.2.0"
-   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.2.0/xgd16.thread-atlas-0.2.0.oiplugin"
+   version = "0.3.0"
+   package = "https://github.com/xgd16/thread-atlas/releases/download/v0.3.0/xgd16.thread-atlas-0.3.0.oiplugin"
    sha256 = "<sha-256 of the package file>"
    ```
 

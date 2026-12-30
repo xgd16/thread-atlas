@@ -1,12 +1,12 @@
 id = "xgd16.thread-atlas"
 name = "Thread Atlas"
-version = "0.2.0"
+version = "0.3.0"
 description = "Explore project LangGraph workflows with pinned maps, subgraphs, path checks, snapshot comparison, and local trace overlays."
 description-file = "DESCRIPTION.md"
 authors = ["xgd16 (https://github.com/xgd16)"]
 homepage = "https://github.com/xgd16/thread-atlas"
 license = "MIT"
-change-notes = "0.2.0 — project workflow catalog, pinned workflows, expandable subgraphs, builder/factory expansion, path exploration, path-aware checks, snapshot comparison, and local trace overlay. 0.1.3 — narrow-panel layout improvements."
+change-notes = "0.3.0 — state-aware unreachable-branch checks, nested return-mapping parsing fix, node-scoped diagnostics on graph cards, modular parser, and crossing-reduced graph layout with dedicated edge lanes and collision-aware labels."
 change-notes-file = "CHANGELOG.md"
 categories = ["ai", "languages", "tools"]
 icon = "icons/thread-atlas.svg"
